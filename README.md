@@ -575,14 +575,14 @@ failure, the deadline is a plain timeout. Check it before treating the error as
 a timeout:
 
 ```rust,no_run
-# async fn run(client: thalovant::Client) -> thalovant::Result<()> {
-match client.ask("stop", Default::default()).await {
-    Ok(reply) => println!("{}", reply.text),
-    Err(error) if error.is_no_reply() => {} // done, nothing to say
-    Err(error) => return Err(error),
+async fn run(client: thalovant::Client) -> thalovant::Result<()> {
+    match client.ask("stop", Default::default()).await {
+        Ok(reply) => println!("{}", reply.text),
+        Err(error) if error.is_no_reply() => {} // done, nothing to say
+        Err(error) => return Err(error),
+    }
+    Ok(())
 }
-# Ok(())
-# }
 ```
 
 ## Reading an API error
