@@ -707,16 +707,26 @@ impl HubSession {
         }
         let client = self.ensure(&mut held).await?;
         let result = operation(client).await;
+        // A refusal, or a request handled with nothing to say: either one is
+        // the hub answering, which proves a live, authenticated session.
         if result.as_ref().is_err_and(|error| {
-            !matches!(
-                error,
-                ThalovantError::Runtime(_) | ThalovantError::PolicyDenied { .. }
-            )
+            !(error.is_no_reply()
+                || matches!(
+                    error,
+                    ThalovantError::Runtime(_) | ThalovantError::PolicyDenied { .. }
+                ))
         }) {
             self.drop_client(&mut held).await?
         }
         result
     }
+    /// Ask over the held link, building one first when there is none. An ask
+    /// is never replayed.
+    ///
+    /// A [`ThalovantError::Runtime`], a refusal and an ask the hub finished
+    /// without speaking ([`ThalovantError::is_no_reply`]) leave the link up:
+    /// the hub answered. Any other failure drops it, and the next call builds
+    /// another.
     pub async fn ask(&self, text: &str, options: AskOptions) -> Result<Reply> {
         self.call(|client| async move { client.ask_with_options(text, options).await })
             .await
@@ -1063,6 +1073,38 @@ mod tests {
         assert!(session.warm().is_none());
         assert!(session.call(|_| async { Ok(()) }).await.is_err());
         assert_eq!(attempts.load(Ordering::SeqCst), 2);
+    }
+
+    /// "Stop" ends this way. Dropped, every stop cost a reconnect, and what
+    /// the hub sent in between was lost.
+    #[tokio::test]
+    async fn a_request_handled_with_nothing_to_say_keeps_the_connection() {
+        let builds = Arc::new(AtomicUsize::new(0));
+        let count = builds.clone();
+        let session = HubSession::new(
+            move || {
+                count.fetch_add(1, Ordering::SeqCst);
+                async { Ok(client()) }
+            },
+            HubSessionPolicy::default(),
+        )
+        .unwrap();
+        for silent in [
+            ThalovantError::no_reply_to_ask(),
+            ThalovantError::no_reply_to_query(),
+        ] {
+            let result: Result<()> = session.call(|_| async { Err(silent) }).await;
+            assert!(result.is_err_and(|error| error.is_no_reply() && error.is_timeout()));
+            assert!(session.held());
+        }
+        assert_eq!(builds.load(Ordering::SeqCst), 1);
+        // Any other timeout is still ambiguous, and still drops the link.
+        let result: Result<()> = session
+            .call(|_| async { Err(ThalovantError::Timeout("no answer".into())) })
+            .await;
+        assert!(result.is_err_and(|error| !error.is_no_reply()));
+        assert!(!session.held());
+        session.close().await.unwrap();
     }
 
     #[tokio::test]

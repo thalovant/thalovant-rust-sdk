@@ -3,7 +3,7 @@
     "api-errors": {
       "implementation": {
         "src/control.rs": "098f29ba4d077a5a6b9dfd5e9a5b18e2d3c4f7ff6ce3828c02da9968fd847dc3",
-        "src/errors.rs": "08a8338b833d56d9a6533f489ac3f51fd8cc30cd44ebf32554fbc18481c7b9fc",
+        "src/errors.rs": "867c1b9c64308aa31dffcd9865244a44087d09c3f54a224410446163782fd502",
         "src/lib.rs": "529a30cb385c465b8b2e4c5879a9ffbb5c0cd742328e1459ac7151febd8de7a8",
         "src/redact.rs": "aa4ab9789a56096392ac8405f5e9a61127622c37358db763b416a71d8f92dcdc"
       },
@@ -40,7 +40,7 @@
       "implementation": {
         "src/control.rs": "098f29ba4d077a5a6b9dfd5e9a5b18e2d3c4f7ff6ce3828c02da9968fd847dc3",
         "src/control/browser_login.rs": "7fba3fb43adfbdd4e4a44b8593fc1776aeccf07557529e0bf07569c7c6c01ab4",
-        "src/errors.rs": "08a8338b833d56d9a6533f489ac3f51fd8cc30cd44ebf32554fbc18481c7b9fc",
+        "src/errors.rs": "867c1b9c64308aa31dffcd9865244a44087d09c3f54a224410446163782fd502",
         "src/lib.rs": "529a30cb385c465b8b2e4c5879a9ffbb5c0cd742328e1459ac7151febd8de7a8",
         "src/loopback.rs": "f570f8cccaa331b57417f1434b1687005b95f9d9addedaf9b4c4b14074fd4fc7",
         "src/native_auth.rs": "f594a1bd07034e1787321b0cab60610c3c8330f8daa67baac5e26771a3414c51"
@@ -63,7 +63,7 @@
         "src/chat_apps.rs": "b079b399d98e3f91d6f6dd0109ba1da89502ec81d21430eaac5cd8cf5a551990",
         "src/control.rs": "098f29ba4d077a5a6b9dfd5e9a5b18e2d3c4f7ff6ce3828c02da9968fd847dc3",
         "src/control/bridges.rs": "07bb2ff6f8e53b1936b0d4bed03126ec4ee7dee7618b0794abb8e4969ba067b7",
-        "src/errors.rs": "08a8338b833d56d9a6533f489ac3f51fd8cc30cd44ebf32554fbc18481c7b9fc",
+        "src/errors.rs": "867c1b9c64308aa31dffcd9865244a44087d09c3f54a224410446163782fd502",
         "src/lib.rs": "529a30cb385c465b8b2e4c5879a9ffbb5c0cd742328e1459ac7151febd8de7a8"
       },
       "reason": "The owner routes under /v1/bridges are ControlPlane methods in src/control/bridges.rs (list_chat_app_connectors, get_bridge_networks, list_bridges, create_bridge, get_bridge, update_bridge, replace_bridge_token, replace_bridge_secrets, list_bridge_chats, send_bridge_test_message, get_bridge_avatar, delete_bridge), with the avatar read as bytes by request_bytes in src/control.rs. The models, open enums (an Other(String) variant keeps unknown values), request types and SecretValue (Debug prints <redacted>; no Display, Serialize or Deserialize; expose() is read only to build a request body) are in src/chat_apps.rs and re-exported from src/lib.rs. ApiProblem::fields and ThalovantError::api_fields in src/errors.rs read a refusal's fields, top-level or inside an object detail. tests/chat_apps.rs serves every route from a loopback HTTP peer and checks method, escaped path, query, exact body and If-Match only when an etag is set; parsing with unknown enum values and absent optional members; code, fields and the unchanged plan/auth classification of refusals; local refusals before any request; avatar bytes; and fake credentials absent from Debug, error Display/Debug and serialised output, with the missing traits checked at compile time.",
@@ -79,7 +79,7 @@
     "connection-admission": {
       "implementation": {
         "src/control.rs": "098f29ba4d077a5a6b9dfd5e9a5b18e2d3c4f7ff6ce3828c02da9968fd847dc3",
-        "src/errors.rs": "08a8338b833d56d9a6533f489ac3f51fd8cc30cd44ebf32554fbc18481c7b9fc",
+        "src/errors.rs": "867c1b9c64308aa31dffcd9865244a44087d09c3f54a224410446163782fd502",
         "src/lib.rs": "529a30cb385c465b8b2e4c5879a9ffbb5c0cd742328e1459ac7151febd8de7a8"
       },
       "reason": "wait_for_admission in src/control.rs polls GET /v1/operations/{id} (the OperationResource id, else the id at the end of links.self), every read bounded by the deadline: ready, no operation and 404 are admitted; failed and timed_out are ThalovantError::AdmissionFailed with the operation's error_code and no status; a 401 or 403 is returned as the ApiResponse it is (api_refusal says Auth); any other refusal of the wait is AdmissionFailed with no error_code, keeping status and problem; a 5xx is ridden out; a 429 waits the problem's retry_after_seconds (top level or inside a detail object), else the Retry-After header, else RateLimit-Reset (read from the response by get_with_retry_after, since ApiResponse keeps no headers), or the poll interval when longer, and one asking for longer than is left is AdmissionTimeout at once; the deadline is AdmissionTimeout, whose message ends 'it may still admit it later', for which is_timeout() and is_connection_error() in src/errors.rs are both true. An API out of reach is ApiUnreachable, returned as it is. An absolute links.self on another origin (scheme, host, port with default ports) than the API's is ThalovantError::Api and never fetched. tests/home_link.rs serves each case's exchanges from a loopback HTTP peer with the case's headers, fills {api_host}/{api_port}, points 'unreachable' cases at a closed port, checks every request, requires every exchange to be used, and records through tests/common/mod.rs -- hashed beside it because it controls canonicalisation -- before asserting.",
@@ -96,7 +96,7 @@
     "connection-kinds": {
       "implementation": {
         "src/control.rs": "098f29ba4d077a5a6b9dfd5e9a5b18e2d3c4f7ff6ce3828c02da9968fd847dc3",
-        "src/errors.rs": "08a8338b833d56d9a6533f489ac3f51fd8cc30cd44ebf32554fbc18481c7b9fc",
+        "src/errors.rs": "867c1b9c64308aa31dffcd9865244a44087d09c3f54a224410446163782fd502",
         "src/lib.rs": "529a30cb385c465b8b2e4c5879a9ffbb5c0cd742328e1459ac7151febd8de7a8"
       },
       "reason": "create_client_identity_of_type sends spec.connection_type and spec.version, deletes a client whose answer does not echo the kind (DELETE with If-Match: the answer's etag) and fails with ThalovantError::UnsupportedConnectionType, as it does for a 422 naming connection_type in its detail or code or in a validation error's loc or msg (under errors, or under detail when that is a list), never in the rest of the body, which echoes the request; get_client and delete_client (etag read first when none is given, one retry on 412, 404 is deleted) live in src/control.rs. Refusals are not retyped: an existing call still returns ThalovantError::ApiResponse, and ThalovantError::api_refusal() in src/errors.rs classifies Auth (401, 423, 403 Insufficient scopes), Plan (402, 403 plan_limit) and AlreadyLinked (409 home_assistant_already_linked, with linked_client_id() read from client_id/existing_client_id/connection_id, top level then nested detail). The runner asserts every refusal it classifies is still ApiResponse. tests/home_link.rs serves each case's exchanges from a loopback HTTP peer, in order, through the real ControlPlane path, checks every request's method, path, body or body subset, If-Match and Authorization, requires every exchange to be used, and records what it produced through tests/common/mod.rs -- hashed beside it because it controls canonicalisation -- before asserting.",
@@ -113,7 +113,7 @@
     "connector-connections": {
       "implementation": {
         "src/control.rs": "098f29ba4d077a5a6b9dfd5e9a5b18e2d3c4f7ff6ce3828c02da9968fd847dc3",
-        "src/errors.rs": "08a8338b833d56d9a6533f489ac3f51fd8cc30cd44ebf32554fbc18481c7b9fc",
+        "src/errors.rs": "867c1b9c64308aa31dffcd9865244a44087d09c3f54a224410446163782fd502",
         "src/lib.rs": "529a30cb385c465b8b2e4c5879a9ffbb5c0cd742328e1459ac7151febd8de7a8"
       },
       "reason": "CONNECTION_TYPE_CONNECTOR (`connector`, ids in spec.connectors, not validated by the SDK) sits next to CONNECTION_TYPE_HOME_ASSISTANT. create_client_identity and create_client_identity_of_type read the create answer's response header Idempotent-Replayed: true (not the intercom Idempotency-Replayed) or a replay object with code idempotent_replay and then fail with ThalovantError::CredentialsNotReplayed, which carries the replayed resource with every credential removed (replayed_client(), replayed_client_id()) and never returns an identity the SDK made up; an answer without credentials that is not a replay keeps the old fallback, and the identity otherwise is the one in initial_identify. BootstrapIdentityResult gains serves(), serves_warning() and replayed(). ApiRefusal gains ConnectionTypeUnavailable, ConnectorsInvalid, OwnerOnlyBesideLink, HubScaleOutBreaksLinks, IdempotencyKeySpent and PrivateHubOnly, read by status and code at the top of the problem or inside an object detail, each with its accessor (connection_unavailable_reason(), connectors_invalid_reason(), connectors_known(), link_client_id(), hub_links(), private_hub_settings()), and the codes are exported as thalovant::connection_problem_code. A 422 connection_type_unavailable stays ThalovantError::UnsupportedConnectionType from create_client_identity_of_type, as connection_type_unknown and connection_type_ambiguous do, while a connectors_invalid refusal is never retyped as one; a code the SDK does not list is an ordinary ApiResponse. The new variant and kinds are additive (ThalovantError and ApiRefusal are non_exhaustive). tests/connector_connections.rs serves each case from a loopback HTTP peer through the real ControlPlane path; there are no shared vectors.",
@@ -137,7 +137,7 @@
     },
     "conversation": {
       "implementation": {
-        "src/client.rs": "9c4301a85d3da99c81f165ec95f12042abdddb0f51e7ecfe6fdea4a73d7cfb23",
+        "src/client.rs": "e542b7ed206cc1f847debc65810de01efc8fc917e9df364447114d91b2db6aba",
         "src/events.rs": "b63546b48589e443babbb3c3d8f43695eaf3af270af83c99f391b858d04d9feb"
       },
       "reason": "carry_conversation and the client's per-session memory, run against the shared conversation vectors.",
@@ -153,7 +153,7 @@
     "device-login": {
       "implementation": {
         "src/control.rs": "098f29ba4d077a5a6b9dfd5e9a5b18e2d3c4f7ff6ce3828c02da9968fd847dc3",
-        "src/errors.rs": "08a8338b833d56d9a6533f489ac3f51fd8cc30cd44ebf32554fbc18481c7b9fc",
+        "src/errors.rs": "867c1b9c64308aa31dffcd9865244a44087d09c3f54a224410446163782fd502",
         "src/lib.rs": "529a30cb385c465b8b2e4c5879a9ffbb5c0cd742328e1459ac7151febd8de7a8"
       },
       "reason": "begin_device_login (an empty scope list left out) and begin_device_login_as, which sends a registered app's client_id when given and leaves it out otherwise (login_with_browser_as for the whole flow; HOME_ASSISTANT_CLIENT_ID asserted equal to the vector file's home_assistant_client_id), describe_device_login (a signed-in GET /v1/auth/device/codes/{user_code}, percent-encoded, into the #[non_exhaustive] DeviceLoginRequest, client_verified only when the API says true and names the app), poll_device_login (one POST /v1/auth/device/token, returning the ApiToken or ThalovantError::DeviceLoginPending with the interval -- lengthened by five seconds for good per device code, kept in the control plane's private device_intervals -- DeviceLoginExpired or DeviceLoginDenied, each with the status and boxed problem) and revoke_api_token live in src/control.rs; revoking the token in use treats the API's 401 as revoked and forgets it, revoking again sends nothing until the next sign-in (a private flag every sign-in clears), and every sign-in sets token_id from its own answer; the variants and their status_code/api_problem answers in src/errors.rs. A 2xx without an access_token, or whose body is not a JSON object, is ThalovantError::Api with no status; any other failure goes through api_response_error(), which also fixes login_with_browser's poll dropping the status and body. Verification URLs go through browser_command's http(s)/host/no-credentials check, and every error is checked against message_excludes in Display and both Debug forms. HOME_ASSISTANT_SCOPES is asserted equal to the vector file's list. tests/home_link.rs serves each case's exchanges from a loopback HTTP peer, in order, through the real ControlPlane path, checks every request's method, path, body or body subset, If-Match and Authorization, requires every exchange to be used, and records what it produced through tests/common/mod.rs -- hashed beside it because it controls canonicalisation -- before asserting. login_with_browser_as now delegates to a private device_login, which interactive_login also calls with its injected opener; with no opener it opens the verification page exactly as before.",
@@ -169,20 +169,20 @@
     },
     "home-link": {
       "implementation": {
-        "src/client.rs": "9c4301a85d3da99c81f165ec95f12042abdddb0f51e7ecfe6fdea4a73d7cfb23",
+        "src/client.rs": "e542b7ed206cc1f847debc65810de01efc8fc917e9df364447114d91b2db6aba",
         "src/events.rs": "b63546b48589e443babbb3c3d8f43695eaf3af270af83c99f391b858d04d9feb",
         "src/home.rs": "eb9221cadbf80a4ee78b451ad14c85cb065f13140f2815ffd86d529f20853750",
         "src/lib.rs": "529a30cb385c465b8b2e4c5879a9ffbb5c0cd742328e1459ac7151febd8de7a8",
         "src/noise.rs": "875e0f096d46b0b62b0ea87a1251a15c84bdcf2b8dc6a4272a404e9b9e771b50",
         "src/noise_store.rs": "88c5b270bcea93faeb25db615d176447be3d84da8482261741a5459a1c2d1a0c",
         "src/rich.rs": "d441e77895b4f39932dba8f91ff643e0e53df886e4c40287da2e70d5c7574438",
-        "src/session.rs": "1d23d717a24c5dd84e443a2d6f71045748b3ff17cf3a290d81b6fd6a4b15c735",
+        "src/session.rs": "09ea336cc9e718b63dc660a4f8fb7b1571ebae8bbbad0ba83842368a9269ab76",
         "src/transport.rs": "d75af98862231ea0b722641469d2fa678682c74b4d6ad5ddb07b6d159704a7f2"
       },
       "reason": "src/home.rs holds HOME_REQUEST/HOME_RESPONSE, HOME_REQUEST_TIMEOUT, RESPONSE_TYPES and ERROR_CODES (asserted equal to the vector file's lists), HomeRequest, HomeAnswer, home_response, plain_speech (src/rich.rs strip_ssml removes only real tags, comments and processing instructions; decode_references decodes numeric references, the five XML entities and &nbsp; and nothing else; Unicode White_Space collapses), and answer_home_request/answer_home_request_within: everything within the hub's 10 s counted from the call, the handler on a spawned task given min(timeout, what is left) and answered timeout at the deadline while it is left to finish, the reply given what the handler left, never started after the bound and withdrawn when it passes (None when there was no time). reply_context is in src/events.rs (a destination with no source gives no destination), Client::reply in src/client.rs, replying from Event::context as the hub sent it. src/transport.rs holds close_refuses and close_refuses_after (1000/1005/1008 during the handshake or within 750 ms after it, a code learnt up to 250 ms late, and never once a frame from the hub decrypted: the WSS read loop and every carrier's receive set that flag for any frame, JSON, WIRE-1, a chunk or the encrypted HELLO), a refusal right as an XX handshake ends with nothing from the hub turned into client_key_rejected naming both key folders (plain refusal after KK), and the typed handshake verdicts: a message that fails to authenticate and a refusal close are HubRefused, a pin mismatch HubKeyChanged, and a failed KK is followed at once by one XX in the same connect; src/noise.rs and src/noise_store.rs carry the pattern selection and the pin it checks. src/session.rs holds LinkSupervisor, a pure function run() asks after every attempt (hold, dial again at once after a drop, the 10 s to 120 s ladder, 600 s of refusals, stop at once on a key change or a rejected client key), per-type handlers and the settle window; its own unit tests are colocated, as this SDK's are, so it is implementation here. tests/home_link.rs runs every home-link case (reply_context, speech, answer, deadline with a transport that takes send_ms); tests/link_keeping.rs runs the close and supervise cases and the policy; src/transport_noise_tests.rs runs the handshake cases, each as a kept link connects (HubSession connect with the settle window), against a loopback Noise hub that records the patterns it sees and pins the client's key, closing with no status on a contradicting one before it sends anything, and the queued cases over a real link whose writer another frame holds for busy_ms (a send may be withdrawn only while it waits for the writer; once it holds it, the write runs to completion on its own task), a real close right after the handshake, and run() stopping at once on a changed key. All record through tests/common/mod.rs before asserting.",
       "status": "required",
       "tests": {
-        "src/transport_noise_tests.rs": "cf3cc1f38ce4d424d5170bb4214e986e4e900db675ecf2e87c067131ef42c335",
+        "src/transport_noise_tests.rs": "e05aef45e518b98dbf6eb2bd857f5c516d14a391f974fe0ed9c7a4630fe71833",
         "tests/common/mod.rs": "e62cde792aae5b0ada0f08f5e3c00b15d4fbcf46afc16fc5db15721c63f3898c",
         "tests/conformance/home-link-vectors.json": "bfaadf8f9c588ae79c02263743c8d3be0d80f8fad2db8ebce81158d0c336c547",
         "tests/conformance/link-keeping-vectors.json": "eea7f573e802cf447b6776868d513ad1fb086c1ec7300629ab5f9ec09c9c3257",
@@ -196,7 +196,7 @@
     },
     "identity": {
       "implementation": {
-        "src/client.rs": "9c4301a85d3da99c81f165ec95f12042abdddb0f51e7ecfe6fdea4a73d7cfb23",
+        "src/client.rs": "e542b7ed206cc1f847debc65810de01efc8fc917e9df364447114d91b2db6aba",
         "src/lib.rs": "529a30cb385c465b8b2e4c5879a9ffbb5c0cd742328e1459ac7151febd8de7a8",
         "src/noise_store.rs": "88c5b270bcea93faeb25db615d176447be3d84da8482261741a5459a1c2d1a0c",
         "src/protocols.rs": "a42115fd0de0dc49c4cee86872130f5ee3ab510ebc4b10d33adff4dcbd978905",
@@ -206,14 +206,14 @@
       "status": "required",
       "tests": {
         "src/identity.rs": "853c6fcd5165550d3a573c0322d600011cfeba382107b0a627b0133a22fb4fd2",
-        "src/transport_noise_tests.rs": "cf3cc1f38ce4d424d5170bb4214e986e4e900db675ecf2e87c067131ef42c335"
+        "src/transport_noise_tests.rs": "e05aef45e518b98dbf6eb2bd857f5c516d14a391f974fe0ed9c7a4630fe71833"
       }
     },
     "intercom": {
       "implementation": {
         "src/control.rs": "098f29ba4d077a5a6b9dfd5e9a5b18e2d3c4f7ff6ce3828c02da9968fd847dc3",
         "src/control/intercom.rs": "c995176de77ed0dd93ae4f6073c2cac6a671c8014893046d4ee611c9934e1e0c",
-        "src/errors.rs": "08a8338b833d56d9a6533f489ac3f51fd8cc30cd44ebf32554fbc18481c7b9fc",
+        "src/errors.rs": "867c1b9c64308aa31dffcd9865244a44087d09c3f54a224410446163782fd502",
         "src/intercom.rs": "115969ee2fc32d65a9f4d175610137be428f554f9ae898ba1c0c7f2a070fcc4e",
         "src/lib.rs": "529a30cb385c465b8b2e4c5879a9ffbb5c0cd742328e1459ac7151febd8de7a8"
       },
@@ -239,14 +239,14 @@
     },
     "link-carriers": {
       "implementation": {
-        "src/errors.rs": "08a8338b833d56d9a6533f489ac3f51fd8cc30cd44ebf32554fbc18481c7b9fc",
-        "src/session.rs": "1d23d717a24c5dd84e443a2d6f71045748b3ff17cf3a290d81b6fd6a4b15c735",
+        "src/errors.rs": "867c1b9c64308aa31dffcd9865244a44087d09c3f54a224410446163782fd502",
+        "src/session.rs": "09ea336cc9e718b63dc660a4f8fb7b1571ebae8bbbad0ba83842368a9269ab76",
         "src/transport.rs": "d75af98862231ea0b722641469d2fa678682c74b4d6ad5ddb07b6d159704a7f2"
       },
       "reason": "connect_kk_then_xx in src/transport.rs runs every carrier's connect: a KK attempt that does not authenticate -- over HTTPS polling also a request answered 401 or 403 while the KK exchange is under way -- is followed at once by one XX attempt in the same connect, whose outcome is the connect's. Over HTTPS a 401 or 403 while the client sends the last frames of an XX handshake it completed (HttpTransport::receive_frame), or on a poll right after it, before any frame from the hub decrypted, is the hub refusing this client's own key: ThalovantError::client_key_rejected in src/errors.rs, still the HUB_REFUSED Connection with is_client_key_rejected() on top, and RuntimeTransport::closed_refused() now reports it for HTTP so the session's settle window (src/session.rs) sees it; after KK the same answer is a plain refusal. MQTT has no refusal to relay, so a hub that aborts there just stops answering and no rejected key is told. src/transport_noise_tests.rs runs the ten cases through the real HttpTransport over TLS against HttpFixture in carrier mode (a hub responder that pins the client key and aborts on a contradicting one, then answers every request of the aborted session 401) and the real MqttTransport against a loopback TLS broker, each as a kept link connects (HubSession connect with the 750 ms settle window), and records {outcome, patterns} through tests/common/mod.rs before asserting.",
       "status": "required",
       "tests": {
-        "src/transport_noise_tests.rs": "cf3cc1f38ce4d424d5170bb4214e986e4e900db675ecf2e87c067131ef42c335",
+        "src/transport_noise_tests.rs": "e05aef45e518b98dbf6eb2bd857f5c516d14a391f974fe0ed9c7a4630fe71833",
         "tests/common/mod.rs": "e62cde792aae5b0ada0f08f5e3c00b15d4fbcf46afc16fc5db15721c63f3898c",
         "tests/conformance/link-carrier-vectors.json": "dae55b50c45c69b47a1c08eec472dd2e8eb2844251d1dc2951e7c5440f87e260"
       },
@@ -287,17 +287,21 @@
     },
     "refusal": {
       "implementation": {
-        "src/errors.rs": "08a8338b833d56d9a6533f489ac3f51fd8cc30cd44ebf32554fbc18481c7b9fc",
+        "src/errors.rs": "867c1b9c64308aa31dffcd9865244a44087d09c3f54a224410446163782fd502",
+        "src/session.rs": "09ea336cc9e718b63dc660a4f8fb7b1571ebae8bbbad0ba83842368a9269ab76",
         "src/transport.rs": "d75af98862231ea0b722641469d2fa678682c74b4d6ad5ddb07b6d159704a7f2"
       },
-      "reason": "refusal_belongs_to_ask() and failure_error() live in src/refusal.rs with their vector suite colocated, as this SDK's private unit suites are, so the module is recorded as test evidence beside the errors and transport it rests on; collect_ask_reply() in client.rs applies the rule with the transport's count of asks, queries and fire-and-forget utterances inside the shared grace window -- recorded once connected and immediately before the publish, and kept when the publish errors, since emit_bus over HTTP can fail after the hub holds the frame. ThalovantError gains Unanswered and PolicyDenied.quota, boxed so the enum every Result carries stays inside clippy's result_large_err limit.",
+      "reason": "refusal_belongs_to_ask() and failure_error() live in src/refusal.rs with their vector suite colocated, as this SDK's private unit suites are, so the module is recorded as test evidence beside the errors and transport it rests on; collect_ask_reply() in client.rs applies the rule with the transport's count of asks, queries and fire-and-forget utterances inside the shared grace window -- recorded once connected and immediately before the publish, and kept when the publish errors, since emit_bus over HTTP can fail after the hub holds the frame. ThalovantError gains Unanswered and PolicyDenied.quota, boxed so the enum every Result carries stays inside clippy's result_large_err limit. A request the hub finished without speaking (ovos.utterance.handled, or hive.query.complete) with no speech and no intent failure is ThalovantError::Timeout for which is_no_reply() is true: the kind rides in the message, as the connection kinds do, so a Timeout(_) pattern and is_timeout() keep matching and ThalovantError gains no variant. A turn the hub never said it finished is never that: with no speech and no failure event, the deadline is a plain timeout. The handled turn's conversation state is recorded as the event is read, before the error is returned. HubSession keeps its link on it. Every case of no-reply-vectors.json runs through Client::ask and Client::query against a loopback Noise hub in src/transport_noise_tests.rs.",
       "status": "required",
       "tests": {
-        "src/client.rs": "9c4301a85d3da99c81f165ec95f12042abdddb0f51e7ecfe6fdea4a73d7cfb23",
+        "src/client.rs": "e542b7ed206cc1f847debc65810de01efc8fc917e9df364447114d91b2db6aba",
         "src/refusal.rs": "fc3785d40bf58130afb83a7aaf4171918fc5cc028c9d3023324ddb3aa5163d04",
+        "src/transport_noise_tests.rs": "e05aef45e518b98dbf6eb2bd857f5c516d14a391f974fe0ed9c7a4630fe71833",
+        "tests/conformance/no-reply-vectors.json": "53f9c5e7cf23799acc13abe301175b9dfb8930de864f05827e2c3ff4dd2bb68d",
         "tests/data/refusal-vectors.json": "6b0f4128f1cc9fd8a54944410ce93c6515bac6cde9257284e313a4fea825bfcb"
       },
       "vectors": {
+        "no-reply-vectors.json": "tests/conformance/no-reply-vectors.json",
         "refusal-vectors.json": "tests/data/refusal-vectors.json"
       }
     },
@@ -310,8 +314,8 @@
       "reason": "Applicable public behavior is implemented and exercised by the named regression suites and shared fixtures. Rust unit tests are colocated with their implementation; complete tested modules are recorded as test evidence and exports/delegates as implementation evidence. HiveMind #251/#252 only changes the Python upstream client dispatcher; this consumer uses native single-dispatch transports (MCP delegates to the Node SDK), or caller-owned frame parsing in embedded C. No Python HiveMind bus dependency or slave-protocol reinjection exists here. Python now requires fixed upstream 1.1.9a1 and removes its identity-based suppression; equal independent native frames remain distinct. Reply claim metadata follows the Python string-ID contract, with first-seen ordering, case-sensitive fallback stages and legacy unstamped success. Invalid non-string stamps are ignored. Embedded C exposes bounded extraction and claim classification while its caller retains ordered IDs. A skill may now positively assert a claim via THALOVANT_CLAIMED_META_KEY (\"thalovant_claimed\") on its own speak event's data.meta; Reply::claimed checks only EVENT_SPEAK/EVENT_OVOS_UTTERANCE_SPEAK events for a literal true under that key, after the handled/ok/no-failure gate and before the pipeline-tier heuristic, so it can only turn a would-be false into true. A correlated non-speak event (e.g. ovos.utterance.handled) carrying the same meta shape is never scanned and cannot assert a claim. Anything but a literal true on a speak event is inert, and a reply that never sets the key is judged exactly as before.",
       "status": "required",
       "tests": {
-        "src/client.rs": "9c4301a85d3da99c81f165ec95f12042abdddb0f51e7ecfe6fdea4a73d7cfb23",
-        "src/transport_noise_tests.rs": "cf3cc1f38ce4d424d5170bb4214e986e4e900db675ecf2e87c067131ef42c335",
+        "src/client.rs": "e542b7ed206cc1f847debc65810de01efc8fc917e9df364447114d91b2db6aba",
+        "src/transport_noise_tests.rs": "e05aef45e518b98dbf6eb2bd857f5c516d14a391f974fe0ed9c7a4630fe71833",
         "tests/data/reply-claim-vectors.json": "303bc10666baafbc85e67d7a9dcd6e0fbb16a99e539aed6d829fb0f4744c96b8",
         "tests/noise_interop.rs": "597a35f8da9564381c216fa638dc59cf408512ee82543b987dfd944add9267c8",
         "tests/reply_claims.rs": "964ba8a3892a7d8fd4d0fd1a3d3490bd5e8a384e3191b5c3d497b67895017670"
@@ -327,7 +331,7 @@
       "reason": "Applicable public behavior is implemented and exercised by the named regression suites and shared fixtures. The connected-client factory owns failed connection cleanup; Python performs that dial internally and retains failed retirement before replacement. Rust unit tests are colocated with their implementation; complete tested modules are recorded as test evidence and exports/delegates as implementation evidence. LinkSupervisor::after gives up at once on LinkOutcome::ClientKeyRejected (the enum is #[non_exhaustive], so the new case breaks no match), and HubSession::run maps an error is_client_key_rejected() answers true for to it.",
       "status": "required",
       "tests": {
-        "src/session.rs": "1d23d717a24c5dd84e443a2d6f71045748b3ff17cf3a290d81b6fd6a4b15c735"
+        "src/session.rs": "09ea336cc9e718b63dc660a4f8fb7b1571ebae8bbbad0ba83842368a9269ab76"
       }
     }
   },
@@ -361,7 +365,8 @@
     "a0722fec2c5404d1b822e17b9da787370ad7630026c85c25d02f10dc66e8d003",
     "8687c8429e2827ce098a22bfcdeee6545b8bfdf4a18d2ff4c1371eeb477b487c",
     "45c675d3175249f07bc73589f88f049c8dbec34f0064515c8b176d5ef03c89fd",
-    "5a17762611ba15c973d9561fafae4136ee77dbde90be8997a190074164965975"
+    "5a17762611ba15c973d9561fafae4136ee77dbde90be8997a190074164965975",
+    "e1c20e173380b840e8f581b8d0e0abe001587e657086021020889de30d8edb5f"
   ],
   "schema_version": 1
 }

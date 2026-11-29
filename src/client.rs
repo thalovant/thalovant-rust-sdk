@@ -879,9 +879,10 @@ async fn collect_query_reply(
         ));
     }
     if fragments.is_empty() {
-        return Err(ThalovantError::Timeout(
-            "hub finished the query without a speak reply".to_string(),
-        ));
+        // The loop above ends without an error only on a failure event,
+        // returned just now, or on `hive.query.complete`: the hub said this
+        // query is over. A deadline returned "query timed out" before here.
+        return Err(ThalovantError::no_reply_to_query());
     }
     Ok(Reply {
         dropped_media: media_budget.dropped,
@@ -938,6 +939,9 @@ async fn collect_ask_reply(
     let mut soft_failure = None;
     let mut empty_deadline = None;
     let mut settle_deadline = None;
+    // Whether the hub itself said the turn is over. A deadline that passes
+    // ends the collection too, and that is a hub that never answered.
+    let mut hub_finished = false;
     loop {
         let wake = settle_deadline
             .or(empty_deadline)
@@ -1006,6 +1010,7 @@ async fn collect_ask_reply(
             }
             EVENT_POLICY_DENIED | EVENT_QUERY_TIMEOUT => hard_failure = Some(event.clone()),
             EVENT_UTTERANCE_HANDLED => {
+                hub_finished = true;
                 remember(&event);
                 empty_deadline.get_or_insert_with(|| {
                     Instant::now()
@@ -1028,7 +1033,10 @@ async fn collect_ask_reply(
             // Typed: a refusal, a question the hub has nothing for, and a
             // fault need three different sentences.
             Some(event) => failure_error(&event),
-            None => ThalovantError::Timeout("hub finished without a speak reply".into()),
+            None if hub_finished => ThalovantError::no_reply_to_ask(),
+            None => ThalovantError::Timeout(
+                "hub did not finish the utterance before the deadline".into(),
+            ),
         });
     }
     Ok(Reply {
@@ -1379,9 +1387,137 @@ mod tests {
                 assert_eq!(reply.failure_event.unwrap().name, EVENT_POLICY_DENIED);
             } else {
                 assert!(matches!(result, Err(ThalovantError::Timeout(_))));
+                assert!(result.is_err_and(|error| error.is_no_reply()));
             }
         }
     }
+
+    /// An ask collected to its end after the hub sent `events`, each a name,
+    /// its data and the request id it carries.
+    async fn ask_after(
+        events: &[(&str, Value, &str)],
+        empty_reply_wait: Duration,
+    ) -> Result<Reply> {
+        let (tx, mut rx) = broadcast::channel(16);
+        for (name, data, request_id) in events {
+            tx.send(Event::new(
+                *name,
+                data.as_object().unwrap().clone(),
+                reply_context(request_id),
+                None,
+            ))
+            .unwrap();
+        }
+        collect_ask_reply(
+            &mut rx,
+            &reply_context("own"),
+            "own",
+            Instant::now() + Duration::from_secs(1),
+            &AskOptions {
+                empty_reply_wait,
+                ..Default::default()
+            },
+            |_| {},
+            || (1, 0, 0),
+        )
+        .await
+    }
+
+    /// A query collected to its end after the hub sent `events`, each a name,
+    /// its text and the query id it carries.
+    async fn query_after(events: &[(&str, &str, &str)]) -> Result<Reply> {
+        let (tx, mut rx) = broadcast::channel(16);
+        for (name, text, query_id) in events {
+            let mut message = fixture_query_event(name, text);
+            message
+                .metadata
+                .insert("query_id".into(), (*query_id).into());
+            tx.send(message).unwrap();
+        }
+        collect_query_reply(
+            &mut rx,
+            "fixture",
+            "session".into(),
+            "request".into(),
+            Duration::from_secs(1),
+        )
+        .await
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn with_no_speech_or_failure_an_unfinished_turn_is_a_plain_timeout() {
+        let ask = ask_after(
+            &[
+                (EVENT_SPEAK, json!({"utterance": "  "}), "own"),
+                ("ovos.skills.activated", json!({}), "own"),
+                // Another request's turn ending says nothing about this one.
+                (EVENT_UTTERANCE_HANDLED, json!({}), "other"),
+            ],
+            Duration::from_millis(100),
+        )
+        .await;
+        let query = query_after(&[
+            (EVENT_SPEAK, "  ", "fixture"),
+            ("hive.query.complete", "", "other"),
+        ])
+        .await;
+        for result in [ask, query] {
+            let error = result.unwrap_err();
+            assert!(matches!(error, ThalovantError::Timeout(_)), "{error:?}");
+            assert!(error.is_timeout() && !error.is_no_reply(), "{error:?}");
+            assert!(!error.to_string().contains("finished"), "{error}");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_hub_that_finished_in_silence_is_no_reply_whichever_window_ends_it() {
+        // The empty-reply window ends the first, the deadline the second.
+        let mut results = Vec::new();
+        for empty_reply_wait in [Duration::from_millis(100), Duration::from_secs(5)] {
+            results.push(
+                ask_after(
+                    &[
+                        (EVENT_SPEAK, json!({"utterance": ""}), "own"),
+                        (EVENT_UTTERANCE_HANDLED, json!({}), "own"),
+                    ],
+                    empty_reply_wait,
+                )
+                .await,
+            );
+        }
+        results.push(
+            query_after(&[
+                (EVENT_SPEAK, "", "fixture"),
+                ("hive.query.complete", "", "fixture"),
+            ])
+            .await,
+        );
+        for result in results {
+            let error = result.unwrap_err();
+            assert!(matches!(error, ThalovantError::Timeout(_)), "{error:?}");
+            assert!(error.is_timeout() && error.is_no_reply(), "{error:?}");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_intent_failure_is_never_no_reply() {
+        let ask = ask_after(
+            &[
+                (EVENT_INTENT_UNMATCHED, json!({}), "own"),
+                (EVENT_UTTERANCE_HANDLED, json!({}), "own"),
+            ],
+            Duration::from_millis(100),
+        )
+        .await;
+        let query = query_after(&[
+            (EVENT_INTENT_UNMATCHED, "", "fixture"),
+            ("hive.query.complete", "", "fixture"),
+        ])
+        .await;
+        assert!(matches!(ask, Err(ThalovantError::Unanswered { .. })));
+        assert!(matches!(query, Err(ThalovantError::Runtime(_))));
+    }
+
     /// The production shape: refused at once, no request id, numbers nested.
     fn quota_denial() -> Event {
         Event::new(

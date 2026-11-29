@@ -1,5 +1,11 @@
 # Maintenance report
 
+## 2026-11-29: a request handled with nothing said (0.19.2; Python thalovant-python-sdk#119)
+
+Added `ThalovantError::is_no_reply()` (no new variant), kept the `HubSession` link on it, and stopped an ask that got no speech and no failure before its deadline from saying the hub finished (`src/client.rs`, `src/errors.rs`, `src/session.rs`). Vendored `no-reply-vectors.json` and run its six cases over a loopback Noise hub (`src/transport_noise_tests.rs`). `contracts/sdk-parity.json`: current and proposed reference digests, the vectors under `refusal`, refreshed hashes.
+
+Transparency Report: AI model Claude Sonnet 5.5; actions: ported the reference behaviour and wrote the tests and docs; oversight: review pending.
+
 ## 2026-11-15: URL userinfo in the redacted result (0.19.1)
 
 Added `thalovant = "=0.19.0"` to a consumer project, ran the connector flow against a local mock (`create_client_identity_of_type`): `{:?}` and `{:#?}` of the result and identity, and `as_value(false)`, printed no secret; `serde_json::to_string(&identity)` carries them by design (identity-file form). One gap: `selected_endpoint` and URL values in `hub`/`client` kept `user:pass@` (`src/control.rs`, `src/redact.rs`). Fixed with `strip_url_userinfo`. Registry contents equal the `v0.19.0` tag apart from `Cargo.toml` normalisation. `contracts/sdk-parity.json` hashes refreshed for `src/control.rs` and `src/redact.rs`; parity passes. The version is bumped by the release workflow.
