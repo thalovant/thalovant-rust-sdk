@@ -565,6 +565,26 @@ sending again, and use a new key, because the same key replays the failed record
 `plan_limit`); `error.is_rate_limited()` is a 429 (its `retry_after_seconds` is in
 `error.api_problem()`).
 
+## When the hub says nothing
+
+A "stop", or a command that only acts, is handled by the hub without a word.
+`ask` and `query` then fail with a `ThalovantError::Timeout` for which
+`error.is_no_reply()` is true: the hub answered, and a `HubSession` keeps its
+link. It is false for a hub that never said it finished: with no speech and no
+failure, the deadline is a plain timeout. Check it before treating the error as
+a timeout:
+
+```rust,no_run
+async fn run(client: thalovant::Client) -> thalovant::Result<()> {
+    match client.ask("stop", Default::default()).await {
+        Ok(reply) => println!("{}", reply.text),
+        Err(error) if error.is_no_reply() => {} // done, nothing to say
+        Err(error) => return Err(error),
+    }
+    Ok(())
+}
+```
+
 ## Reading an API error
 
 A refused control-plane request fails with `ThalovantError::ApiResponse`. Read

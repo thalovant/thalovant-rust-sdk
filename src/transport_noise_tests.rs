@@ -42,6 +42,10 @@ struct Responder {
     hellos: usize,
     /// Every bus message the client sent after the handshake.
     received: Vec<HiveMessage>,
+    /// Every query the client sent.
+    queries: Vec<HiveMessage>,
+    /// Whether a bus message is sent back as it came.
+    echoes: bool,
     /// Whether to offer KK to a peer it knows; `None` offers it whenever it
     /// can.
     offer_kk: Option<bool>,
@@ -71,6 +75,8 @@ impl Responder {
             patterns: vec![],
             hellos: 0,
             received: vec![],
+            queries: vec![],
+            echoes: true,
             offer_kk: None,
             corrupt: HashSet::new(),
             pins_client: false,
@@ -163,12 +169,16 @@ impl Responder {
             }
             if message.msg_type == "query" {
                 // Admission tests keep cascade collectors pending without a reply.
+                self.queries.push(message);
                 return Ok(vec![]);
             }
             if message.msg_type != "bus" {
                 return Err(ThalovantError::Connection("unexpected message".into()));
             }
             self.received.push(message);
+            if !self.echoes {
+                return Ok(vec![]);
+            }
             let chunks: Vec<_> = payload.chunks(65000).collect();
             let mut replies = vec![];
             for (i, chunk) in chunks.iter().enumerate() {
@@ -3679,4 +3689,170 @@ async fn a_rejected_key_names_both_folders() {
     // Given up at once: the pinning connect, then this one attempt.
     assert_eq!(hub.attempts.load(Ordering::SeqCst), 2);
     session.close().await.unwrap();
+}
+
+// -- no-reply-vectors.json: how an ask ends when nothing is said --------------
+
+/// A hub on `listener` that answers the client's nth ask or query with the nth
+/// list of `scripts`, under that request's own context or query id, and with
+/// nothing else: no echo, and no word that it is done unless the list has one.
+async fn scripted_hub(listener: TcpListener, scripts: Vec<Vec<Value>>) {
+    let mut scripts = VecDeque::from(scripts);
+    handshake_then(listener, move |mut socket, mut responder| async move {
+        responder.echoes = false;
+        while let Some(Ok(message)) = socket.next().await {
+            let WebSocketMessage::Binary(raw) = message else {
+                continue;
+            };
+            responder.receive(&raw, true).unwrap();
+            let asked = responder
+                .received
+                .drain(..)
+                .find(|message| message.payload["type"] == "recognizer_loop:utterance");
+            let queried = responder.queries.pop();
+            let (context, metadata) = match (&asked, &queried) {
+                (Some(asked), _) => (asked.payload["context"].clone(), None),
+                (None, Some(queried)) => (json!({}), Some(queried.metadata.clone())),
+                (None, None) => continue,
+            };
+            for event in scripts.pop_front().expect("a script for each request") {
+                let bus = json!({"type": event["type"], "data": event["data"], "context": context});
+                let (kind, payload, metadata) = match &metadata {
+                    Some(metadata) => (
+                        "query",
+                        json!({"msg_type": "bus", "payload": bus}),
+                        metadata.clone(),
+                    ),
+                    None => ("bus", bus, Map::new()),
+                };
+                let write = responder.encrypt(&HiveMessage {
+                    msg_type: kind.into(),
+                    payload: payload.as_object().unwrap().clone(),
+                    metadata,
+                    ..Default::default()
+                });
+                socket
+                    .send(WebSocketMessage::Binary(write.payload))
+                    .await
+                    .unwrap();
+            }
+        }
+    })
+    .await;
+}
+
+/// A client for the hub at `endpoint`, connected.
+async fn connected_client(identity: Identity, state: PathBuf) -> Result<crate::Client> {
+    let client = crate::Client::with_protocol(identity, HubProtocol::Wss)?;
+    if let RuntimeTransport::Wss(wss) = &client.transport {
+        wss.set_noise_state_dir(Some(state)).await;
+    }
+    client.connect_with_timeout(Duration::from_secs(20)).await?;
+    Ok(client)
+}
+
+#[tokio::test]
+async fn no_reply_vectors_end_the_way_they_name() {
+    let raw = std::fs::read_to_string("tests/conformance/no-reply-vectors.json").unwrap();
+    let spec: Value = serde_json::from_str(&raw).unwrap();
+    let cases = spec["cases"].as_array().unwrap();
+    assert!(!cases.is_empty());
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let identity = wss_identity(&format!("ws://{}", listener.local_addr().unwrap()));
+    let state = FixtureDir::new();
+    let scripts = cases
+        .iter()
+        .map(|case| case["events"].as_array().unwrap().clone())
+        .collect();
+    let server = tokio::spawn(scripted_hub(listener, scripts));
+    let client = connected_client(identity, state.0.clone()).await.unwrap();
+    for case in cases {
+        let name = case["name"].as_str().unwrap();
+        let budget = Some(Duration::from_secs(2));
+        let result = match case["transport"].as_str().unwrap() {
+            "bus" => {
+                let options = crate::RequestOptions {
+                    timeout: budget,
+                    ..Default::default()
+                };
+                client.ask("stop", options).await
+            }
+            "query" => {
+                let options = crate::QueryOptions {
+                    timeout: budget,
+                    ..Default::default()
+                };
+                client.query("stop", options).await
+            }
+            other => panic!("{name}: unknown transport {other}"),
+        };
+        let expect = &case["expect"];
+        match expect["kind"].as_str().unwrap() {
+            "reply" => assert_eq!(result.expect(name).text, expect["text"], "{name}"),
+            "unanswered" => assert!(
+                matches!(result, Err(ThalovantError::Unanswered { .. })),
+                "{name}: {result:?}"
+            ),
+            kind @ ("no_reply" | "timeout") => {
+                let error = result.expect_err(name);
+                // Both stay what a caller already matches as a timeout.
+                assert!(
+                    matches!(error, ThalovantError::Timeout(_)) && error.is_timeout(),
+                    "{name}: {error:?}"
+                );
+                assert_eq!(error.is_no_reply(), kind == "no_reply", "{name}: {error:?}");
+            }
+            other => panic!("{name}: unknown kind {other}"),
+        }
+    }
+    client.close().await.unwrap();
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn an_ask_handled_with_nothing_to_say_keeps_the_hub_session_link() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let identity = wss_identity(&format!("ws://{}", listener.local_addr().unwrap()));
+    let state = FixtureDir::new();
+    let handled = vec![json!({"type": "ovos.utterance.handled", "data": {}})];
+    // Two asks handled in silence on one link, then one it never answers.
+    let server = tokio::spawn(scripted_hub(
+        listener,
+        vec![handled.clone(), handled, vec![]],
+    ));
+    let builds = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let session = crate::HubSession::new(
+        {
+            let (builds, state) = (builds.clone(), state.0.clone());
+            move || {
+                builds.fetch_add(1, Ordering::SeqCst);
+                connected_client(identity.clone(), state.clone())
+            }
+        },
+        crate::HubSessionPolicy::default(),
+    )
+    .unwrap();
+    timeout(Duration::from_secs(30), session.connect())
+        .await
+        .unwrap()
+        .unwrap();
+    let options = crate::AskOptions {
+        request: crate::RequestOptions {
+            timeout: Some(Duration::from_secs(2)),
+            ..Default::default()
+        },
+        empty_reply_wait: Duration::from_millis(100),
+        ..Default::default()
+    };
+    for _ in 0..2 {
+        let error = session.ask("stop", options.clone()).await.unwrap_err();
+        assert!(error.is_no_reply(), "{error:?}");
+        assert!(session.held(), "the hub answered: the link stays");
+    }
+    assert_eq!(builds.load(Ordering::SeqCst), 1);
+    let error = session.ask("stop", options).await.unwrap_err();
+    assert!(error.is_timeout() && !error.is_no_reply(), "{error:?}");
+    assert!(!session.held());
+    session.close().await.unwrap();
+    server.await.unwrap();
 }

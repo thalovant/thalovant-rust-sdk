@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.19.2 — Unreleased
+
+An ask the hub finishes without speaking, which is how "stop" ends, can be told from a hub that never answered. Ports thalovant-python-sdk 0.14.1 (thalovant-python-sdk#119; its `docs/no-reply-porting.md` is the brief).
+
+- **`ThalovantError::is_no_reply()`** is true when the hub said the request was over (`ovos.utterance.handled` for an ask, `hive.query.complete` for a query) with no speech and no intent failure. The error is still `ThalovantError::Timeout` with the message it had, so `is_timeout()` and a `Timeout(_)` pattern keep matching it; test `is_no_reply()` first. There is no new variant: `ThalovantError` is `#[non_exhaustive]`, so one would have compiled, but every `Timeout(_)` arm would have stopped catching "stop".
+- **`HubSession` keeps its link on it**, as it does on a refusal. Before, every such ask dropped the hub connection and the next call built another, and what the hub sent in between was lost.
+- **A hub that never says it finished** is never "no reply": with no speech and no failure event, the deadline is a plain timeout and `is_no_reply()` is false. For an ask the message is now "hub did not finish the utterance before the deadline"; it used to read "hub finished without a speak reply", which was not true of a hub that never answered. A query already said "query timed out".
+- New shared cases, vendored byte for byte: `tests/conformance/no-reply-vectors.json`, all six run through `Client::ask` and `Client::query` against a loopback hub over a real Noise link (`src/transport_noise_tests.rs`).
+- The parity record accepts the Python reference's current and proposed digests, adds the vectors to `refusal`, and refreshes the evidence hashes of the changed files.
+
 ## 0.19.1 — Unreleased
 
 Security hardening, found by installing 0.19.0 from crates.io and printing a connector-flow result (`Debug` was already redacted). `BootstrapIdentityResult::as_value(false)` kept `user:pass@` in `selected_endpoint` and in URL values inside the raw `hub` and `client` records; both are stripped now (`redact_value` strips userinfo from any URL string; only `as_value(true)` keeps it). The connector docs name `jellyfin` and `music_assistant`. The published crate no longer contains `Last Edit:` headers. Upgrading from 0.19.0 is advised; 0.19.0 stays published. Evidence: `redact::tests::strips_userinfo_from_url_values_and_leaves_other_strings`, `control::tests::bootstrap_summary_strips_url_userinfo_unless_secrets_are_requested`.

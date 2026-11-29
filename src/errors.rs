@@ -425,6 +425,10 @@ pub enum ThalovantError {
     InvalidIdentity(String),
     #[error("connection error: {0}")]
     Connection(String),
+    /// Something did not happen in time.
+    ///
+    /// An ask or a query the hub finished without speaking is one of these
+    /// too, and [`ThalovantError::is_no_reply`] tells it apart.
     #[error("timeout: {0}")]
     Timeout(String),
     #[error("listing error: {0}")]
@@ -694,6 +698,13 @@ const HUB_REFUSED: &str = "the hub refused this connection's credentials";
 const HUB_KEY_CHANGED: &str = "the hub's Noise key is not the one pinned for it";
 /// How a [`ThalovantError::Api`] for an API out of reach begins.
 const API_UNREACHABLE: &str = "could not reach the Thalovant API";
+/// The whole [`ThalovantError::Timeout`] message for an ask the hub finished
+/// without speaking; see [`ThalovantError::is_no_reply`]. It is a kind of
+/// timeout in the message, as the kinds above are, so that a caller matching
+/// `Timeout(_)` keeps catching it.
+const NO_REPLY_TO_ASK: &str = "hub finished without a speak reply";
+/// The same for a query.
+const NO_REPLY_TO_QUERY: &str = "hub finished the query without a speak reply";
 /// What follows [`HUB_REFUSED`] when the hub refused this client's own Noise
 /// key; see [`ThalovantError::is_client_key_rejected`].
 const CLIENT_KEY_REJECTED: &str =
@@ -1064,6 +1075,50 @@ impl ThalovantError {
             .get("id")
             .and_then(Value::as_str)
             .filter(|id| !id.is_empty())
+    }
+
+    /// An ask the hub finished without speaking.
+    pub(crate) fn no_reply_to_ask() -> Self {
+        Self::Timeout(NO_REPLY_TO_ASK.into())
+    }
+
+    /// A query the hub finished without speaking.
+    pub(crate) fn no_reply_to_query() -> Self {
+        Self::Timeout(NO_REPLY_TO_QUERY.into())
+    }
+
+    /// Whether the hub finished an ask or a query and spoke nothing: a "stop",
+    /// or a command that only acts, ends this way.
+    ///
+    /// The hub did answer. It said the request was over
+    /// (`ovos.utterance.handled` for an ask, `hive.query.complete` for a
+    /// query), with no speech and no intent failure, so a
+    /// [`HubSession`](crate::HubSession) keeps its link on it.
+    ///
+    /// The error stays a [`ThalovantError::Timeout`]
+    /// ([`ThalovantError::is_timeout`] is true too), so code written before
+    /// this method keeps working; test for it before treating an error as a
+    /// timeout. It is false for a hub that never said it finished: with no
+    /// speech and no failure event, the deadline is a plain timeout. (An ask
+    /// that did get speech or a failure event still returns that reply or
+    /// failure at its deadline.)
+    ///
+    /// ```no_run
+    /// # async fn run(session: thalovant::HubSession) -> thalovant::Result<()> {
+    /// match session.ask("stop", Default::default()).await {
+    ///     Ok(reply) => println!("{}", reply.text),
+    ///     // Done, with nothing to say. Before any arm for `Timeout(_)`.
+    ///     Err(error) if error.is_no_reply() => {}
+    ///     Err(error) => return Err(error),
+    /// }
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn is_no_reply(&self) -> bool {
+        matches!(
+            self,
+            Self::Timeout(message) if message == NO_REPLY_TO_ASK || message == NO_REPLY_TO_QUERY
+        )
     }
 
     /// Whether this is a timeout: [`ThalovantError::Timeout`], or

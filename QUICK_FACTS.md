@@ -3,14 +3,14 @@
 | Fact | Value |
 | :-- | :-- |
 | Crate | `thalovant` on crates.io |
-| Version | 0.19.0 (`Cargo.toml`; the user agent reads it through `CARGO_PKG_VERSION`) |
+| Version | 0.19.2 (`Cargo.toml`; the user agent reads it through `CARGO_PKG_VERSION`) |
 | Rust | 1.88 or newer (`rust-version`), edition 2021 |
 | Licence | MIT |
 | Binaries | none: a library crate |
 | Default control API | `https://api.thalovant.com` (`DEFAULT_CONTROL_API_URL`) |
 | Release | `auto-release.yml`, on a push to `main`, when `src/` (tests included), `Cargo.toml` or `LICENSE` changed since the latest `v*` tag, or when no such tag exists: publishes the version in `Cargo.toml` when its tag does not exist yet, else bumps the patch and publishes that |
 | Parity contract | `contracts/sdk-parity.json`, checked by the Python SDK's `scripts/check-sdk-parity.py` |
-| Reference digests accepted | `57c7e71f6456…` (Python `main`, 0.10.0) and `6dfb3bb31ac7…` (thalovant-python-sdk#113 at 39e31d8, browser sign-in) |
+| Reference digests accepted | among others, `5a17762611ba…` (Python `main`, 0.14.0) and `e1c20e173380…` (thalovant-python-sdk#119) |
 
 ## Entry points
 
@@ -94,6 +94,14 @@ Announce-only text spoken aloud on a hub's speakers. Not a certified safety syst
 - Open enums (`Other(String)` keeps unknown values): `BridgeState`, `BridgeSessionScope`, `BridgePhase`, `BridgeStatusReason`, `BridgeStatusSource`, `BridgeHoldReason`, `ChatAppStatus`, `ChatAppHelper`.
 - Request types: `BridgeCreate` (`with_token`, `with_secrets`, `with_settings`), `BridgeCredentials`, `BridgeUpdate`, `BridgeListOptions`, `BridgeAllowedChat`.
 - Errors: `ThalovantError::api_fields()` and `ApiProblem::fields()` name refused settings or secrets.
+
+## A request handled with nothing said (0.19.2; ports Python 0.14.1)
+
+| Item | Where |
+| :-- | :-- |
+| `ThalovantError::is_no_reply()`: a `Timeout` for an ask or query the hub finished without speech or intent failure | `src/errors.rs`; raised by `collect_ask_reply` and `collect_query_reply` in `src/client.rs` |
+| `HubSession` keeps its link on it | `HubSession::call` in `src/session.rs` |
+| Vectors | `tests/conformance/no-reply-vectors.json` (6 cases), run in `src/transport_noise_tests.rs` |
 
 ## Validate
 

@@ -115,6 +115,14 @@ Nothing breaks: every chat-apps enum keeps an unknown value in `Other(String)`. 
 **Which settings did the API refuse?**
 `error.api_fields()` lists their names (never values) for `bridge_settings_invalid`, `bridge_secrets_invalid` and the `bridge_url_*` codes; `error.api_code()` gives the code.
 
+## Asks and queries
+
+**Why did "stop" fail with a timeout?**
+The hub marked the request handled and said nothing, so there is no reply to return. `error.is_no_reply()` is true for exactly that, and a `HubSession` keeps its link on it. It stays a `ThalovantError::Timeout`, so check `is_no_reply()` before any arm or `is_timeout()` branch that treats the error as a hub that did not answer.
+
+**When is it false?**
+For anything the hub did not say was over (`ovos.utterance.handled` for an ask, `hive.query.complete` for a query): with no speech and no failure, the deadline is a plain timeout. An ask that got speech or a failure still returns that reply or failure. It is false for an intent failure too, which is its own error.
+
 ## Releases and transports
 
 **Why does a test-only change wait for the next release?**
