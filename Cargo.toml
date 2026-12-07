@@ -51,7 +51,7 @@ argon2 = "0.6.0"
 cookie_store = { version = "=0.22.1", default-features = false }
 time = { version = "=0.3.55", default-features = false }
 idna_adapter = "=1.2.2"
-fancy-regex = "0.20.0"
+fancy-regex = "0.21.0"
 
 # Exclusive address use for the browser sign-in's loopback port on Windows,
 # so that no other socket can share it. Already in the Windows tree (tokio).
