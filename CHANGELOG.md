@@ -9,6 +9,7 @@ An ask the hub finishes without speaking, which is how "stop" ends, can be told 
 - **A hub that never says it finished** is never "no reply": with no speech and no failure event, the deadline is a plain timeout and `is_no_reply()` is false. For an ask the message is now "hub did not finish the utterance before the deadline"; it used to read "hub finished without a speak reply", which was not true of a hub that never answered. A query already said "query timed out".
 - New shared cases, vendored byte for byte: `tests/conformance/no-reply-vectors.json`, all six run through `Client::ask` and `Client::query` against a loopback hub over a real Noise link (`src/transport_noise_tests.rs`).
 - The parity record accepts the Python reference's current and proposed digests, adds the vectors to `refusal`, and refreshes the evidence hashes of the changed files.
+- **Builds again with rustls 0.23.48**, which deprecates `rustls::crypto::ring::default_provider` (ring has no post-quantum key exchange). CI denies warnings and resolves dependencies fresh, so every build failed from 2026-11-29 and this release could not go out. The SDK keeps ring (`src/tls.rs`, `ensure_rustls_provider`, with the deprecation allowed in that one call); TLS behaves as before. Moving to a post-quantum provider is in `SUGGESTIONS.md`.
 
 ## 0.19.1 — Unreleased
 

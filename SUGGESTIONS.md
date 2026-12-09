@@ -1,5 +1,11 @@
 # Suggestions
 
+## Post-quantum TLS: move from ring to aws-lc-rs
+
+- **Problem:** the SDK's TLS uses ring, which has no post-quantum key exchange; rustls 0.23.48 deprecates its ring provider for that reason (AUDIT 2026-12-09).
+- **Proposal:** switch `rustls`, `tokio-rustls`, reqwest (`rustls-tls` with aws-lc-rs) and tokio-tungstenite to the aws-lc-rs provider, and install `rustls::crypto::aws_lc_rs::default_provider()` in `ensure_rustls_provider`.
+- **Impact:** hybrid X25519MLKEM768 key exchange with servers that offer it; every user then builds aws-lc-sys (a C compiler and CMake; NASM on Windows unless prebuilt), and the minimum Rust version may move. Check the macOS, Windows and Linux CI jobs and a cross build for a small target first.
+
 ## Scrub `input` and `ctx` from the problem on intercom calls
 
 - **Problem:** the problem keeps the whole API body; a regression in the API's error middleware would put the announcement text there (review L5).
