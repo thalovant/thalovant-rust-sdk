@@ -56,7 +56,7 @@ fancy-regex = "0.20.0"
 # Exclusive address use for the browser sign-in's loopback port on Windows,
 # so that no other socket can share it. Already in the Windows tree (tokio).
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Networking_WinSock"] }
+windows-sys = { version = "0.101", features = ["Win32_Networking_WinSock"] }
 
 [dev-dependencies]
 # The conformance recorder locks its output: each file under tests/ is its
