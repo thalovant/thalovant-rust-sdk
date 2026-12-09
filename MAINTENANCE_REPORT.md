@@ -1,8 +1,8 @@
 # Maintenance report
 
-## 2026-12-09: builds again with rustls 0.23.48
+## 2026-12-09: builds again with rustls 0.23.48 (0.19.3)
 
-`main` had failed CI since 2026-11-29: rustls 0.23.48 deprecated `rustls::crypto::ring::default_provider`, CI denies warnings and no `Cargo.lock` is committed, so every job resolved it and failed; Dependabot #99 and #100 failed for the same reason, and 0.19.2 was never released. `src/tls.rs` allows the deprecation in that one call, with the reason; the provider is unchanged.
+`main` had failed CI since 2026-11-29: rustls 0.23.48 deprecated `rustls::crypto::ring::default_provider`, CI denies warnings and no `Cargo.lock` is committed, so every job resolved it and failed; Dependabot #99 and #100 failed for the same reason. 0.19.2 had been published on 2026-11-29 before this started (crates.io 23:36Z); the fix ships as 0.19.3. `src/tls.rs` allows the deprecation in that one call, with the reason; the provider is unchanged.
 
 Verification: with rustls 0.23.48 resolved, `cargo fmt --check`, `cargo clippy --all-targets --all-features -- -D warnings` and `cargo test --all-features -- --test-threads=2` on Linux: 344 of 345 passed in the full run; the one failure (`a_reply_withdrawn_before_it_was_sent_keeps_the_link`, a Noise lock timeout on a busy laptop) passed 3 of 3 alone. macOS and Windows: CI.
 
