@@ -1,5 +1,13 @@
 # Maintenance report
 
+## 2026-12-09: builds again with rustls 0.23.48
+
+`main` had failed CI since 2026-11-29: rustls 0.23.48 deprecated `rustls::crypto::ring::default_provider`, CI denies warnings and no `Cargo.lock` is committed, so every job resolved it and failed; Dependabot #99 and #100 failed for the same reason, and 0.19.2 was never released. `src/tls.rs` allows the deprecation in that one call, with the reason; the provider is unchanged.
+
+Verification: with rustls 0.23.48 resolved, `cargo fmt --check`, `cargo clippy --all-targets --all-features -- -D warnings` and `cargo test --all-features -- --test-threads=2` on Linux: 344 of 345 passed in the full run; the one failure (`a_reply_withdrawn_before_it_was_sent_keeps_the_link`, a Noise lock timeout on a busy laptop) passed 3 of 3 alone. macOS and Windows: CI.
+
+Transparency report: AI model Claude Opus 5.5 (Claude Code). Actions: found the cause, wrote the fix and these notes. Oversight: the owner asked for the fix in a PR.
+
 ## 2026-11-29: a request handled with nothing said (0.19.2; Python thalovant-python-sdk#119)
 
 Added `ThalovantError::is_no_reply()` (no new variant), kept the `HubSession` link on it, and stopped an ask that got no speech and no failure before its deadline from saying the hub finished (`src/client.rs`, `src/errors.rs`, `src/session.rs`). Vendored `no-reply-vectors.json` and run its six cases over a loopback Noise hub (`src/transport_noise_tests.rs`). `contracts/sdk-parity.json`: current and proposed reference digests, the vectors under `refusal`, refreshed hashes.
