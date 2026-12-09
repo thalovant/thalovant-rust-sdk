@@ -1,5 +1,9 @@
 # Audit
 
+## 2026-12-09: TLS key exchange is not post-quantum
+
+`ensure_rustls_provider` ([src/tls.rs](src/tls.rs)) installs rustls's ring provider, which rustls 0.23.48 deprecates for having no post-quantum key exchange (X25519MLKEM768 needs aws-lc-rs). Traffic recorded today could be decrypted by a future quantum computer. Open: the deprecation is allowed in that one call; reqwest, tokio-tungstenite and tokio-rustls are all built with ring, so a change of provider moves them together (SUGGESTIONS.md).
+
 ## 2026-11-15: fixed in 0.19.1, redacted result kept URL userinfo
 
 `as_value(false)` (`src/control.rs`) returned `selected_endpoint` and hub/client URL strings with `user:pass@`. `redact_value` (`src/redact.rs`) now strips it. Open by design: `serde_json::to_string(&identity)` serialises the secrets (identity file).
