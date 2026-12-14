@@ -63,5 +63,5 @@ windows-sys = { version = "0.101", features = ["Win32_Networking_WinSock"] }
 # own test binary, so several of them reach the merge at once.
 fs2 = "0.4.3"
 tokio = { version = "1", features = ["test-util"] }
-rcgen = "=0.14.10"
+rcgen = "=0.14.12"
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring"] }
