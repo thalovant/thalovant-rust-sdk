@@ -2,9 +2,9 @@
 
 ## Post-quantum TLS: move from ring to aws-lc-rs
 
-- **Problem:** the SDK's TLS uses ring, which has no post-quantum key exchange; rustls 0.23.48 deprecates its ring provider for that reason (AUDIT 2026-12-09).
-- **Proposal:** switch `rustls`, `tokio-rustls`, reqwest (`rustls-tls` with aws-lc-rs) and tokio-tungstenite to the aws-lc-rs provider, and install `rustls::crypto::aws_lc_rs::default_provider()` in `ensure_rustls_provider`.
-- **Impact:** hybrid X25519MLKEM768 key exchange with servers that offer it; every user then builds aws-lc-sys (a C compiler and CMake; NASM on Windows unless prebuilt), and the minimum Rust version may move. Check the macOS, Windows and Linux CI jobs and a cross build for a small target first.
+- **Problem:** the SDK's rustls transports (HTTP through reqwest, WebSocket through tokio-tungstenite, and `tokio-rustls`) use ring, which has no post-quantum key exchange; rustls 0.23.48 deprecates its ring provider for that reason (AUDIT 2026-12-09). MQTT is not one of them: rumqttc is built with `use-native-tls` and connects with `TlsConfiguration::Native` (`default_mqtt_tls_transport` in `src/transport.rs`), so its key exchange is whatever the platform's TLS library (OpenSSL, Schannel, Secure Transport) offers.
+- **Proposal:** switch `rustls`, `tokio-rustls`, reqwest (`rustls-tls` with aws-lc-rs) and tokio-tungstenite to the aws-lc-rs provider, and install `rustls::crypto::aws_lc_rs::default_provider()` in `ensure_rustls_provider`. Assess MQTT separately: either keep native TLS and record which platforms offer a hybrid group, or move rumqttc to its rustls feature with the same provider.
+- **Impact:** hybrid X25519MLKEM768 key exchange on the HTTP and WebSocket transports with servers that offer it; not on MQTT unless it moves too. Every user then builds aws-lc-sys (a C compiler and CMake; NASM on Windows unless prebuilt), and the minimum Rust version may move. Check the macOS, Windows and Linux CI jobs and a cross build for a small target first.
 
 ## A timezone source for quiet hours
 
