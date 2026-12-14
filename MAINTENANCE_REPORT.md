@@ -1,5 +1,13 @@
 # Maintenance report
 
+## 2026-12-14: Python reference `1c4d9d53a07d` (0.19.9)
+
+Python #124 and #126 changed how `as_dict()` redacts URLs: every URL string, read from its raw authority, keeping the host as written. `redact_endpoint_credentials` (`src/protocols.rs`) now cuts up to the authority's last `@` with the shared pattern (and a copy without tabs and newlines), and `strip_url_userinfo` (`src/redact.rs`) uses it for every string with an `@`. Item 5 of the 0.14.2 brief (the port in `NativeSignIn::code_from`) was already ported in 0.19.6. `contracts/sdk-parity.json` acknowledges the digest with recomputed hashes.
+
+Verification: `cargo clippy --all-targets -D warnings` and `cargo test` pass, with the new `parity_0_14_2` tests in `src/protocols.rs`; `check-sdk-parity.py --consumer thalovant-rust-sdk` against python main prints verified.
+
+Transparency Report: AI model Claude Opus 5.5; actions: ported the redaction, wrote its tests, updated the parity file and docs; oversight: PR review and CI.
+
 ## 2026-12-14: CodeRabbit review of PR 104: the header wait on the sign-in paths
 
 Changed: `src/control.rs` (`device_token_once` reads through `send_request_full` and attaches the wait to its fallback error), `src/control/browser_login.rs` (`bounded_request` returns the `Retry-After`/`RateLimit-Reset` wait read before the body; the configuration and exchange errors carry it; `without_secrets` keeps it across the scrub), `src/errors.rs` (`ApiProblem::header_wait`, crate-private). Why: CodeRabbit found `retry_after()` was `None` on those paths for a 429 whose JSON body named no wait, against its documented contract. The exchange is still never retried. Tests: four in `src/control/browser_login_tests.rs`. `contracts/sdk-parity.json` carries the new hashes of the changed files.
