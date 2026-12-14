@@ -2324,19 +2324,6 @@ impl ControlPlane {
         self.send_request_full("GET", path, None, None, true).await
     }
 
-    async fn send_request(
-        &self,
-        method: &str,
-        path: &str,
-        body: Option<Value>,
-        headers: Option<HeaderMap>,
-        auth: bool,
-    ) -> Result<(reqwest::StatusCode, String)> {
-        self.send_request_full(method, path, body, headers, auth)
-            .await
-            .map(|(status, body, _)| (status, body))
-    }
-
     async fn send_request_full(
         &self,
         method: &str,
