@@ -2237,3 +2237,197 @@ fn the_docs_name_the_urgent_scope_and_the_new_errors() {
         assert!(readme.contains(word), "README.md does not mention {word:?}");
     }
 }
+
+// -- what an intercom error keeps: never the words a person wrote ----------
+
+const SPOKEN: &str = "Zoé Bérubé, le souper est prêt";
+
+/// A 422 whose every validation entry repeats the request, as a regressed
+/// error handler might.
+fn echoing_problem(text: &str) -> Value {
+    json!({
+        "status": 422,
+        "code": "validation_failed",
+        "message": "Request validation failed",
+        "input": {"text": text},
+        "detail": [
+            {"type": "string_pattern_mismatch", "loc": ["body", "text"], "msg": "String should match pattern",
+             "input": text, "ctx": {"pattern": "^[^<>]*$", "value": text}}
+        ],
+        "errors": [{"loc": ["body", "text"], "msg": "bad", "input": {"text": text}, "ctx": {"echo": [text]}}]
+    })
+}
+
+/// Everything an error can show: its display line, `{:?}`, `{:#?}`, the
+/// problem as JSON and the sentence.
+fn everything_the_error_shows(error: &ThalovantError) -> String {
+    [
+        error.to_string(),
+        format!("{error:?}"),
+        format!("{error:#?}"),
+        error
+            .api_problem()
+            .map(|problem| Value::Object(problem.as_map().clone()).to_string())
+            .unwrap_or_default(),
+        error.api_detail().unwrap_or_default().to_string(),
+    ]
+    .join("\n")
+}
+
+#[tokio::test]
+async fn an_intercom_error_keeps_no_input_and_no_ctx() {
+    let peer = serve(|_, _| answer("422 Unprocessable Entity", echoing_problem(SPOKEN)));
+    let error = peer
+        .control
+        .announce(HUB, &AnnounceOptions::new(SPOKEN, IntercomTargets::All))
+        .await
+        .expect_err("refused");
+    let shown = everything_the_error_shows(&error);
+    assert!(!shown.contains(SPOKEN), "{shown}");
+    let problem = error.api_problem().expect("a problem");
+    assert!(problem.get("input").is_none());
+    assert!(!Value::Object(problem.as_map().clone())
+        .to_string()
+        .contains("ctx"));
+    assert_eq!(
+        problem.get("detail"),
+        Some(
+            &json!([{"type": "string_pattern_mismatch", "loc": ["body", "text"], "msg": "String should match pattern"}])
+        )
+    );
+    assert_eq!(
+        problem.get("errors"),
+        Some(&json!([{"loc": ["body", "text"], "msg": "bad"}]))
+    );
+    // Everything else is still there: the status, the code and the sentence.
+    assert_eq!(error.status_code(), Some(422));
+    assert_eq!(error.api_code(), Some("validation_failed"));
+    assert_eq!(error.api_detail(), Some("Request validation failed"));
+}
+
+#[tokio::test]
+async fn an_intercom_error_inside_a_detail_object_keeps_no_input_either() {
+    let peer = serve(|_, _| {
+        answer(
+            "502 Bad Gateway",
+            json!({"detail": {"code": "hub_unreachable", "announcement_id": ANN, "input": SPOKEN, "ctx": {"text": SPOKEN}}}),
+        )
+    });
+    let error = peer
+        .control
+        .announce(HUB, &AnnounceOptions::new(SPOKEN, IntercomTargets::All))
+        .await
+        .expect_err("unreachable");
+    assert_eq!(error.api_refusal(), Some(ApiRefusal::HubUnreachable));
+    assert_eq!(error.announcement_id(), Some(ANN));
+    assert!(!everything_the_error_shows(&error).contains(SPOKEN));
+    assert_eq!(
+        error.api_problem().map(|problem| problem.as_map().clone()),
+        json!({"detail": {"code": "hub_unreachable", "announcement_id": ANN}})
+            .as_object()
+            .cloned()
+    );
+}
+
+#[tokio::test]
+async fn every_intercom_route_drops_the_echo() {
+    const ROOM: &str = "Chambre de Zoé Bérubé";
+    let peer = serve(|_, _| answer("422 Unprocessable Entity", echoing_problem(ROOM)));
+    let update = IntercomSpeakerUpdate {
+        room: Some(Some(ROOM.to_string())),
+        ..Default::default()
+    };
+    let errors = vec![
+        peer.control
+            .set_intercom_settings(HUB, true)
+            .await
+            .expect_err("settings"),
+        peer.control
+            .get_intercom_settings(HUB)
+            .await
+            .expect_err("settings read"),
+        peer.control
+            .list_intercom_speakers(HUB)
+            .await
+            .expect_err("speakers"),
+        peer.control
+            .update_intercom_speaker(HUB, "c-1", &update)
+            .await
+            .expect_err("speaker"),
+        peer.control
+            .get_announcement(HUB, ANN)
+            .await
+            .expect_err("announcement"),
+        peer.control
+            .cancel_announcement(HUB, ANN)
+            .await
+            .expect_err("cancel"),
+        peer.control
+            .list_announcements(HUB, &AnnouncementListOptions::default())
+            .await
+            .expect_err("list"),
+    ];
+    for error in errors {
+        assert_eq!(error.status_code(), Some(422));
+        assert_eq!(error.api_code(), Some("validation_failed"));
+        let shown = everything_the_error_shows(&error);
+        assert!(!shown.contains(ROOM), "{shown}");
+    }
+}
+
+#[tokio::test]
+async fn an_error_on_any_other_route_still_keeps_the_whole_body() {
+    let body = echoing_problem("synthetic-echo-outside-intercom");
+    let served = body.clone();
+    let peer = serve(move |_, _| answer("422 Unprocessable Entity", served.clone()));
+    let error = peer.control.get_hub("h-1").await.expect_err("refused");
+    assert_eq!(
+        error.api_problem().map(|problem| problem.as_map().clone()),
+        body.as_object().cloned()
+    );
+}
+
+#[tokio::test]
+async fn a_rate_limit_says_how_long_to_wait_from_the_body_or_the_header() {
+    // The body's number wins over the header.
+    let peer = serve(|_, _| Answer {
+        status: "429 Too Many Requests",
+        body: json!({"code": "intercom_urgent_busy", "retry_after_seconds": 30, "input": SPOKEN}),
+        headers: vec![("Retry-After", "12")],
+    });
+    let error = peer
+        .control
+        .announce(HUB, &AnnounceOptions::new(SPOKEN, IntercomTargets::All))
+        .await
+        .expect_err("busy");
+    assert_eq!(error.retry_after(), Some(Duration::from_secs(30)));
+    assert!(!everything_the_error_shows(&error).contains(SPOKEN));
+
+    // A chat app's limit names the wait only in Retry-After.
+    let peer = serve(|_, _| Answer {
+        status: "429 Too Many Requests",
+        body: json!({"detail": "Slow down.", "code": "bridge_rate_limited"}),
+        headers: vec![("Retry-After", "12")],
+    });
+    let error = peer
+        .control
+        .announce(HUB, &AnnounceOptions::new(SPOKEN, IntercomTargets::All))
+        .await
+        .expect_err("limited");
+    assert_eq!(error.retry_after(), Some(Duration::from_secs(12)));
+
+    // The API's own limiter: RateLimit-Reset, inside FastAPI's envelope.
+    let peer = serve(|_, _| Answer {
+        status: "429 Too Many Requests",
+        body: json!({"detail": {"code": "rate_limited"}}),
+        headers: vec![("RateLimit-Reset", "7")],
+    });
+    let error = peer.control.get_hub("h-1").await.expect_err("limited");
+    assert_eq!(error.retry_after(), Some(Duration::from_secs(7)));
+
+    // No wait named, and an error that is not an answer: nothing.
+    let peer = serve(|_, _| answer("429 Too Many Requests", json!({"code": "rate_limited"})));
+    let error = peer.control.get_hub("h-1").await.expect_err("limited");
+    assert_eq!(error.retry_after(), None);
+    assert_eq!(ThalovantError::Api("local".into()).retry_after(), None);
+}

@@ -1,5 +1,23 @@
 # Maintenance report
 
+## 2026-12-14: intercom error privacy, `retry_after`, `message`, `fields` (0.19.6; Python 0.14.2)
+
+Carried out the open `SUGGESTIONS.md` items that were small and clearly worth doing, privacy first, in step with thalovant-python-sdk 0.14.2 (reference digest `98ab2609ccfd`):
+
+- Every intercom method drops `input` and `ctx` from the error body at any depth and rebuilds the display line (`without_echoes` in `src/control.rs`, `drop_echoes` in `src/redact.rs`, `ApiProblem::without_echoes`).
+- `ThalovantError::retry_after()`: the body's `retry_after_seconds`, else the `Retry-After`/`RateLimit-Reset` header, kept privately on `ApiProblem` (`with_header_wait`) by `request`, `request_flagged` and `request_bytes`.
+- `ApiProblem::detail()` falls back to `message`; `ApiProblem::fields()` follows the reference (a top-level list wins even when empty).
+- `same_target` (`src/native_auth.rs`) compares the port.
+- `tests/conformance/api-error-vectors.json` re-vendored byte for byte; `tests/api_errors.rs` records `fields`.
+- `src/transport_noise_tests.rs`: rustls 0.23.49 deprecates `ServerConfig::builder`; allowed in that test fixture so clippy passes with a fresh resolve.
+- `contracts/sdk-parity.json`: `98ab2609ccfd` added to `reference_digests` (the current one kept), the `intercom` evidence gains `src/redact.rs`, and the evidence hashes of the changed files are refreshed after the suite ran; `contracts/conformance-results.json` re-recorded by the suite.
+
+Merge order: thalovant-python-sdk first. Until it is on `main`, this branch's parity job compares the re-vendored api-error vectors with the old reference's and fails; it passes once the reference moves.
+
+Verification: `cargo fmt --check`, `cargo clippy --all-targets --all-features -- -D warnings` clean; `cargo test --all-features --no-fail-fast -- --test-threads=2`: 523 passed in 17 suites (an earlier run at load 45 timed out 13 Noise tests, as `origin/main` did then). `contracts/conformance-results.json`: the api-error cases were recorded by `tests/api_errors.rs` with `THALOVANT_CONFORMANCE_OUT` and merged into the committed record (the other vectors and the code that produces them did not change); they match the Python reference's record case for case, and `check-sdk-parity.py --consumer thalovant-rust-sdk` against the reference branch passes.
+
+Transparency report: AI model Claude Opus 5.5 (Claude Code). Actions: wrote the code, tests, parity record and docs. Oversight: none yet; the pull request awaits the owner's review. Not published, not tagged.
+
 ## 2026-12-09: builds again with rustls 0.23.48 (0.19.3)
 
 `main` had failed CI since 2026-11-29: rustls 0.23.48 deprecated `rustls::crypto::ring::default_provider`, CI denies warnings and no `Cargo.lock` is committed, so every job resolved it and failed; Dependabot #99 and #100 failed for the same reason. 0.19.2 had been published on 2026-11-29 before this started (crates.io 23:36Z); the fix ships as 0.19.3. `src/tls.rs` allows the deprecation in that one call, with the reason; the provider is unchanged.

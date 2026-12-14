@@ -93,6 +93,33 @@ pub(crate) fn omit_echoed_inputs(map: &Map<String, Value>) -> Map<String, Value>
     map
 }
 
+/// The members of an API error body that repeat what the request sent: a
+/// validation error's `input` (the value as sent) and `ctx` (the rule it
+/// broke, which can quote the value as well).
+const ECHO_MEMBERS: [&str; 2] = ["input", "ctx"];
+
+/// Clone an API error body with every `input` and `ctx` member removed, at
+/// any depth.
+///
+/// Applied to the error of every intercom route: an intercom request carries
+/// words a person wrote (an announcement's text, a room or a group), so the
+/// error keeps no member that could repeat them, wherever an error handler
+/// put it.
+pub(crate) fn drop_echoes(map: &Map<String, Value>) -> Map<String, Value> {
+    map.iter()
+        .filter(|(key, _)| !ECHO_MEMBERS.contains(&key.as_str()))
+        .map(|(key, value)| (key.clone(), drop_echoes_value(value)))
+        .collect()
+}
+
+fn drop_echoes_value(value: &Value) -> Value {
+    match value {
+        Value::Object(map) => Value::Object(drop_echoes(map)),
+        Value::Array(items) => Value::Array(items.iter().map(drop_echoes_value).collect()),
+        other => other.clone(),
+    }
+}
+
 /// Recursively clone `value`, replacing every secret-keyed field with
 /// [`REDACTED`]. Structure and non-secret values are preserved so the result
 /// stays useful for logs and error detail. Inside an identity bundle (e.g. a
