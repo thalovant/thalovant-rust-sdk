@@ -1,5 +1,13 @@
 # Maintenance report
 
+## 2026-12-14: CodeRabbit review of PR 104: the header wait on the sign-in paths
+
+Changed: `src/control.rs` (`device_token_once` reads through `send_request_full` and attaches the wait to its fallback error), `src/control/browser_login.rs` (`bounded_request` returns the `Retry-After`/`RateLimit-Reset` wait read before the body; the configuration and exchange errors carry it; `without_secrets` keeps it across the scrub), `src/errors.rs` (`ApiProblem::header_wait`, crate-private). Why: CodeRabbit found `retry_after()` was `None` on those paths for a 429 whose JSON body named no wait, against its documented contract. The exchange is still never retried. Tests: four in `src/control/browser_login_tests.rs`. `contracts/sdk-parity.json` carries the new hashes of the changed files.
+
+Verification: `cargo fmt --check` clean; the four new tests and the 11 other browser-login unit tests pass. A full `cargo test --all-features -- --test-threads=2` at load average 40-78 (other work): 503 passed; 4 Noise transport tests (`src/transport_noise_tests.rs`, untouched) failed on timeouts; the last suite was stopped to spare the laptop. CI runs the whole suite.
+
+Transparency Report: AI model Claude Opus 5.5. Actions: checked the outside-diff CodeRabbit finding against the code, kept the header wait on the three paths and the scrub, added the tests, refreshed the parity hashes and these notes. Oversight: none yet; PR review pending.
+
 ## 2026-12-14: intercom error privacy, `retry_after`, `message`, `fields` (0.19.6; Python 0.14.2)
 
 Carried out the open `SUGGESTIONS.md` items that were small and clearly worth doing, privacy first, in step with thalovant-python-sdk 0.14.2 (reference digest `98ab2609ccfd`):
