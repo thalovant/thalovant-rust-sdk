@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.19.6 — Unreleased
+
+Ports thalovant-python-sdk 0.14.2 (reference digest `98ab2609ccfd`; its `docs/0.14.2-porting.md` is the brief). Everything is additive.
+
+- **An intercom error keeps none of the words a person wrote.** Every `ControlPlane` intercom method (`announce`, the settings, speakers and announcement calls, `cancel_announcement`) drops every `input` and `ctx` member of the API's error body, at any depth, before the error and its display line are made; a failed `announce` wait's source is cleaned the same way. The API already leaves them out of an intercom 422; this holds if its error handler ever echoes the request (security review L5). Other routes keep the whole body in `api_problem()`.
+- **`ThalovantError::retry_after() -> Option<Duration>`**: how long the API asked the caller to wait, from the problem's `retry_after_seconds` (top, or inside an object `detail`), else the response's `Retry-After` header, else `RateLimit-Reset`. Chat app limits (`bridge_rate_limited`, `bridge_network_rate_limited`) name the wait only in `Retry-After`, which no accessor exposed before. A 429 whose body is not a JSON object has no problem to carry the header, so it reads `None` there. `wait_for_admission` already rode out a 429 for that wait and still does.
+- **`api_detail()` / `ApiProblem::detail()` read `message`** when the body has no `detail` sentence, at the top and then inside an object `detail`. The intercom refusals (`urgent_scope_required`, `intercom_urgent_busy`, ...) carry their sentence there, so `api_detail()` was `None` for them.
+- **`ApiProblem::fields()` follows the reference**: a top-level `fields` list is the answer even when it names nothing; only when there is no list at the top is the one inside an object `detail` read. It used to fall through to the nested list when the top one named nothing.
+- **A native sign-in callback must reach the redirect URI's port** (`NativeSignIn::code_from`; a default port written out or left out is the same), as the Node SDK's `sameTarget()` does.
+- `tests/conformance/api-error-vectors.json` re-vendored byte for byte (every case records `fields`; eight new cases), and `tests/api_errors.rs` records `fields`. The parity record accepts the reference's current and proposed digests and refreshes the evidence hashes of the changed files.
+- A test TLS server allows rustls 0.23.49's deprecation of `ServerConfig::builder` (`src/transport_noise_tests.rs`), so `cargo clippy -D warnings` passes with a freshly resolved rustls.
+
+0.19.4 and 0.19.5 were dependency updates released by `auto-release.yml` (windows-sys 0.101, fancy-regex 0.21) with no change in behaviour.
+
 ## 0.19.3 — 2026-12-09
 
 - **Builds again with rustls 0.23.48**, which deprecates `rustls::crypto::ring::default_provider` (ring has no post-quantum key exchange). CI denies warnings and resolves dependencies fresh, so every CI run on `main` failed from 2026-11-29, after 0.19.2 was published. The SDK keeps ring (`src/tls.rs`, `ensure_rustls_provider`, with the deprecation allowed in that one call); TLS behaves as before. Moving to a post-quantum provider is in `SUGGESTIONS.md`.

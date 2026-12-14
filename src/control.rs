@@ -2244,8 +2244,10 @@ impl ControlPlane {
         headers: Option<HeaderMap>,
         auth: bool,
     ) -> Result<Value> {
-        let (status, body) = self.send_request(method, path, body, headers, auth).await?;
-        answer_value(status, &body)
+        let (status, body, header_wait) = self
+            .send_request_full(method, path, body, headers, auth)
+            .await?;
+        answer_value(status, &body).map_err(|error| error.with_header_wait(header_wait))
     }
 
     /// [`request`](Self::request), and whether the answer carried the response
@@ -2276,6 +2278,7 @@ impl ControlPlane {
     ) -> Result<(Value, bool)> {
         let response = self.send(method, path, body, headers, auth).await?;
         let status = response.status();
+        let header_wait = header_retry_after(response.headers());
         let replayed = response
             .headers()
             .get(flag)
@@ -2286,7 +2289,9 @@ impl ControlPlane {
         } else {
             error_body(response).await
         };
-        Ok((answer_value(status, &body)?, replayed))
+        let value =
+            answer_value(status, &body).map_err(|error| error.with_header_wait(header_wait))?;
+        Ok((value, replayed))
     }
 
     /// An authenticated GET, and how long a refusal of it asked the caller to
@@ -2299,11 +2304,14 @@ impl ControlPlane {
         match self.send_request_with_wait(path).await {
             Err(error) => (Err(error), None),
             Ok((status, body, header_wait)) => {
-                let answer = answer_value(status, &body);
+                let answer = answer_value(status, &body)
+                    .map_err(|error| error.with_header_wait(header_wait));
+                // The error's own wait; a plain-text answer has no problem to
+                // carry the header, so the header is read here as well.
                 let wait = answer
                     .as_ref()
                     .err()
-                    .and_then(|error| error.api_problem().and_then(retry_after).or(header_wait));
+                    .and_then(|error| error.retry_after().or(header_wait));
                 (answer, wait)
             }
         }
@@ -2369,6 +2377,7 @@ impl ControlPlane {
         let mut response = self.send("GET", path, None, Some(headers), true).await?;
         let status = response.status();
         if !status.is_success() {
+            let header_wait = header_retry_after(response.headers());
             // A body that cannot be read, or is too long, is no body: the
             // status still says what the refusal was.
             let body = read_at_most(&mut response, max)
@@ -2376,7 +2385,9 @@ impl ControlPlane {
                 .ok()
                 .flatten()
                 .unwrap_or_default();
-            return Err(api_response_error(status, &error_text(&body)));
+            return Err(
+                api_response_error(status, &error_text(&body)).with_header_wait(header_wait)
+            );
         }
         let content_type = response
             .headers()
@@ -2984,24 +2995,6 @@ fn refuses_connection_type(error: &ThalovantError) -> bool {
         .any(|text| text.contains("connection_type") || text.contains("connectionType"))
 }
 
-/// The `retry_after_seconds` a 429 names: at the top of the problem, or
-/// inside a `detail` that is itself an object (FastAPI's envelope, which is
-/// how the API sends its rate limits). A non-negative number, or nothing.
-fn retry_after(problem: &ApiProblem) -> Option<Duration> {
-    let nested = problem.get("detail").and_then(Value::as_object);
-    [Some(problem.as_map()), nested]
-        .into_iter()
-        .flatten()
-        .find_map(|source| {
-            source
-                .get("retry_after_seconds")
-                .and_then(Value::as_f64)
-                .filter(|seconds| *seconds >= 0.0)
-        })
-        // Longer than a Duration holds is longer than any wait.
-        .map(|seconds| Duration::try_from_secs_f64(seconds).unwrap_or(Duration::MAX))
-}
-
 /// The id at the end of an operation's `links.self`.
 fn operation_id_from_link(link: &str) -> Option<&str> {
     let (_, tail) = link.rsplit_once("/v1/operations/")?;
@@ -3062,6 +3055,41 @@ fn api_response_error(status: reqwest::StatusCode, body: &str) -> ThalovantError
         status_code: status.as_u16(),
         detail,
         problem,
+    }
+}
+
+/// `error` without any `input` or `ctx` member in its problem, at any depth,
+/// and its display line made again from what is left.
+///
+/// Every intercom route's error goes through this: an intercom request
+/// carries words a person wrote (an announcement's text, a room or a group),
+/// and those are the members a validation error repeats them in. The API
+/// leaves them out of an intercom 422 already; this keeps an error handler
+/// that one day echoes the request from putting them on the caller's error.
+/// A failed wait keeps its accepted announcement and has its source cleaned
+/// the same way.
+fn without_echoes(error: ThalovantError) -> ThalovantError {
+    match error {
+        ThalovantError::ApiResponse {
+            status_code,
+            problem: Some(problem),
+            ..
+        } => {
+            let problem = problem.without_echoes();
+            ThalovantError::ApiResponse {
+                status_code,
+                detail: error_display_line(Some(&Value::Object(problem.as_map().clone()))),
+                problem: Some(Box::new(problem)),
+            }
+        }
+        ThalovantError::AnnouncementWaitFailed {
+            announcement,
+            source,
+        } => ThalovantError::AnnouncementWaitFailed {
+            announcement,
+            source: Box::new(without_echoes(*source)),
+        },
+        other => other,
     }
 }
 

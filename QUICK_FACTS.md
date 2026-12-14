@@ -3,14 +3,14 @@
 | Fact | Value |
 | :-- | :-- |
 | Crate | `thalovant` on crates.io |
-| Version | 0.19.2 (`Cargo.toml`; the user agent reads it through `CARGO_PKG_VERSION`) |
+| Version | 0.19.6 (`Cargo.toml`; the user agent reads it through `CARGO_PKG_VERSION`) |
 | Rust | 1.88 or newer (`rust-version`), edition 2021 |
 | Licence | MIT |
 | Binaries | none: a library crate |
 | Default control API | `https://api.thalovant.com` (`DEFAULT_CONTROL_API_URL`) |
 | Release | `auto-release.yml`, on a push to `main`, when `src/` (tests included), `Cargo.toml` or `LICENSE` changed since the latest `v*` tag, or when no such tag exists: publishes the version in `Cargo.toml` when its tag does not exist yet, else bumps the patch and publishes that |
 | Parity contract | `contracts/sdk-parity.json`, checked by the Python SDK's `scripts/check-sdk-parity.py` |
-| Reference digests accepted | among others, `5a17762611ba…` (Python `main`, 0.14.0) and `e1c20e173380…` (thalovant-python-sdk#119) |
+| Reference digests accepted | among others, `e1c20e173380…` (Python `main`, 0.14.1) and `98ab2609ccfd…` (Python 0.14.2, this round) |
 
 ## Entry points
 
@@ -93,7 +93,7 @@ Announce-only text spoken aloud on a hub's speakers. Not a certified safety syst
 
 - Open enums (`Other(String)` keeps unknown values): `BridgeState`, `BridgeSessionScope`, `BridgePhase`, `BridgeStatusReason`, `BridgeStatusSource`, `BridgeHoldReason`, `ChatAppStatus`, `ChatAppHelper`.
 - Request types: `BridgeCreate` (`with_token`, `with_secrets`, `with_settings`), `BridgeCredentials`, `BridgeUpdate`, `BridgeListOptions`, `BridgeAllowedChat`.
-- Errors: `ThalovantError::api_fields()` and `ApiProblem::fields()` name refused settings or secrets.
+- Errors: `ThalovantError::api_fields()` and `ApiProblem::fields()` name refused settings or secrets (a top-level `fields` list wins, even an empty one); `ThalovantError::retry_after()` is a 429's wait (body, else `Retry-After`, else `RateLimit-Reset`), e.g. for `bridge_rate_limited`.
 
 ## A request handled with nothing said (0.19.2; ports Python 0.14.1)
 

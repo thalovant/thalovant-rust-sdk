@@ -562,8 +562,10 @@ client cannot be managed; `error.refused_client_refs()`), `Some(ApiRefusal::HubU
 spoken; `error.announcement_id()` names the recorded `failed` announcement: read it before
 sending again, and use a new key, because the same key replays the failed record),
 `Some(ApiRefusal::NotCancellable)` (409) or `Some(ApiRefusal::Plan)` (HTTP 402, or 403 with
-`plan_limit`); `error.is_rate_limited()` is a 429 (its `retry_after_seconds` is in
-`error.api_problem()`).
+`plan_limit`); `error.is_rate_limited()` is a 429, and `error.retry_after()` says how long to
+wait (the problem's `retry_after_seconds`, else the `Retry-After` or `RateLimit-Reset` header).
+The error of an intercom call keeps no `input` or `ctx` member of the API's body, at any depth,
+so it cannot repeat the text, a room or a group.
 
 ## When the hub says nothing
 
@@ -588,8 +590,9 @@ async fn run(client: thalovant::Client) -> thalovant::Result<()> {
 ## Reading an API error
 
 A refused control-plane request fails with `ThalovantError::ApiResponse`. Read
-the details from the error with `status_code()`, `api_code()`, `api_detail()`,
-`api_fields()` and `api_problem()`.
+the details from the error with `status_code()`, `api_code()`, `api_detail()`
+(the body's `detail` sentence, else its `message`), `api_fields()`,
+`retry_after()` and `api_problem()`.
 
 ## Home Assistant link
 

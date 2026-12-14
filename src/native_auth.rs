@@ -289,6 +289,9 @@ fn same_target(got: &Url, expected: &str) -> bool {
     got.scheme().eq_ignore_ascii_case(want.scheme())
         && got.host_str().map(str::to_ascii_lowercase)
             == want.host_str().map(str::to_ascii_lowercase)
+        // The port too: a loopback callback that reached another port was not
+        // answered by this listener, whatever its path says.
+        && got.port_or_known_default() == want.port_or_known_default()
         && got.path().trim_end_matches('/') == want.path().trim_end_matches('/')
 }
 
@@ -880,6 +883,28 @@ mod tests {
             query(&begun.authorization_url, "scope"),
             Some(DEFAULT_NATIVE_SCOPES.join(" "))
         );
+    }
+
+    #[test]
+    fn a_callback_that_reached_another_port_is_refused() {
+        let begun = begin("app", "http://127.0.0.1:53682/callback");
+        let state = begun.state.clone();
+        let at = |address: &str| begun.code_from(&format!("{address}?code=abc&state={state}"));
+        assert_eq!(
+            at("http://127.0.0.1:53682/callback").as_deref(),
+            Some("abc")
+        );
+        assert_eq!(at("http://127.0.0.1:9999/callback"), None);
+        assert_eq!(at("http://127.0.0.1/callback"), None);
+        // A default port written out or left out is the same address.
+        let secure = begin("app", "https://app.example.invalid/callback");
+        let state = secure.state.clone();
+        let at = |address: &str| secure.code_from(&format!("{address}?code=abc&state={state}"));
+        assert_eq!(
+            at("https://app.example.invalid:443/callback").as_deref(),
+            Some("abc")
+        );
+        assert_eq!(at("https://app.example.invalid:8443/callback"), None);
     }
 
     #[test]
