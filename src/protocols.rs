@@ -341,40 +341,61 @@ fn replace_any_prefix(value: &str, replacements: &[(&str, &str)]) -> String {
 /// userinfo, or that is no URL, is returned exactly as given. As
 /// thalovant-python-sdk 0.14.2's `_redact_credentials` cuts it.
 pub(crate) fn redact_endpoint_credentials(endpoint: &str) -> String {
-    if let Some(cut) = cut_userinfo(endpoint) {
-        return cut;
+    if let Some((from, to)) = userinfo_span(endpoint) {
+        return format!("{}{}", &endpoint[..from], &endpoint[to..]);
     }
     if endpoint.contains(['\t', '\n', '\r']) {
-        let squeezed: String = endpoint
-            .chars()
-            .filter(|character| !matches!(character, '\t' | '\n' | '\r'))
-            .collect();
-        if let Some(cut) = cut_userinfo(&squeezed) {
-            return cut;
+        // Found in a copy without tabs and newlines, but cut from the original
+        // text, so the rest (a newline in the path, a tab in the scheme) is
+        // kept as written.
+        let mut squeezed = String::with_capacity(endpoint.len());
+        let mut origin: Vec<usize> = Vec::with_capacity(endpoint.len() + 1);
+        for (at, character) in endpoint.char_indices() {
+            if matches!(character, '\t' | '\n' | '\r') {
+                continue;
+            }
+            squeezed.push(character);
+            origin.extend((0..character.len_utf8()).map(|offset| at + offset));
+        }
+        origin.push(endpoint.len());
+        if let Some((from, to)) = userinfo_span(&squeezed) {
+            return format!("{}{}", &endpoint[..origin[from]], &endpoint[origin[to]..]);
         }
     }
     endpoint.to_string()
 }
 
-fn url_authority() -> &'static regex::Regex {
-    static AUTHORITY: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
-    AUTHORITY.get_or_init(|| {
-        regex::Regex::new(r"^([ \t\r\n]*(?:[A-Za-z][A-Za-z0-9+.\-]*:[/\\]+|//))([^/\\?#]*)")
-            .expect("the URL authority pattern compiles")
+/// What precedes a URL's authority: after any leading whitespace, `scheme:` and
+/// one or more slashes or backslashes, or `//` with no scheme.
+fn url_prefix() -> &'static regex::Regex {
+    static PREFIX: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    PREFIX.get_or_init(|| {
+        regex::Regex::new(r"^[ \t\r\n]*(?:([A-Za-z][A-Za-z0-9+.\-]*):[/\\]+|//)")
+            .expect("the URL prefix pattern compiles")
     })
 }
 
-fn cut_userinfo(value: &str) -> Option<String> {
-    let captures = url_authority().captures(value)?;
-    let prefix = captures.get(1)?;
-    let authority = captures.get(2)?;
-    let at = authority.as_str().rfind('@')?;
-    Some(format!(
-        "{}{}{}",
-        prefix.as_str(),
-        &authority.as_str()[at + 1..],
-        &value[authority.end()..]
-    ))
+/// The byte range of the `user:password@` of `value`'s authority (from the
+/// authority's start to just after its last `@`), if it has one. A backslash
+/// ends the authority only for a special scheme (`http`, `https`, `ws`, `wss`,
+/// `ftp`, `file`, or none written), as the URL standard has it; for any other
+/// (`mqtt://user:pw\@host`) it is part of the userinfo. `/`, `?` and `#` end it
+/// for every scheme.
+fn userinfo_span(value: &str) -> Option<(usize, usize)> {
+    let captures = url_prefix().captures(value)?;
+    let start = captures.get(0)?.end();
+    let special = captures.get(1).is_none_or(|scheme| {
+        matches!(
+            scheme.as_str().to_ascii_lowercase().as_str(),
+            "http" | "https" | "ws" | "wss" | "ftp" | "file"
+        )
+    });
+    let rest = &value[start..];
+    let end = rest
+        .find(|character: char| matches!(character, '/' | '?' | '#') || (special && character == '\\'))
+        .unwrap_or(rest.len());
+    let at = rest[..end].rfind('@')?;
+    Some((start, start + at + 1))
 }
 
 fn join_url_path(base: &str, extra: &str) -> String {
@@ -410,6 +431,14 @@ mod parity_0_14_2 {
             ("wss://host.example/", "wss://host.example/"),
             ("wss://host.example/path?next=//x:y@z", "wss://host.example/path?next=//x:y@z"),
             ("not a url, zoe@host", "not a url, zoe@host"),
+            // The retry without tabs and newlines cuts only the userinfo: the
+            // path's own newline and the scheme's tab stay as written.
+            ("ht\ttps://zoe:pw@host.example/a\nb", "ht\ttps://host.example/a\nb"),
+            ("https://zoe:\tpw@host.example/a\nb", "https://host.example/a\nb"),
+            // A backslash ends the authority of a special scheme only.
+            (r"https://zoe:pw@host.example\path@x", r"https://host.example\path@x"),
+            (r"mqtt://zoe:pw\@host.example/x", "mqtt://host.example/x"),
+            (r"mqtts://zoe:pw\@host.example", "mqtts://host.example"),
             ("", ""),
         ] {
             assert_eq!(redact_endpoint_credentials(given), expected, "{given}");
