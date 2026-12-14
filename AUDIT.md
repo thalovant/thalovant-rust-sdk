@@ -1,5 +1,9 @@
 # Audit
 
+## 2026-12-14: fixed (CodeRabbit, PR 104): `retry_after()` lost the header wait on the sign-in paths
+
+`device_token_once` (`src/control.rs`) read the poll through `send_request`, which drops the headers; `bounded_request` (`src/control/browser_login.rs`) never read them; and `without_secrets` rebuilt the problem through `From<Map>`, which sets no header wait. A 429 whose JSON body named no `retry_after_seconds` therefore read `retry_after() == None` on the device-login poll, the browser configuration and the code exchange. Each path now keeps the `Retry-After` (else `RateLimit-Reset`) wait; the exchange is still never retried. Tests: `src/control/browser_login_tests.rs` (`a_limited_configuration_keeps_its_retry_after`, `a_limited_exchange_keeps_its_retry_after_through_the_scrub_and_is_not_retried`, `a_limited_device_login_poll_keeps_its_retry_after`, `the_scrub_keeps_the_header_wait`).
+
 ## 2026-12-14: intercom error privacy, `retry_after`, `message`, `fields` (0.19.6)
 
 Test run behind this entry: `cargo test --all-features --no-fail-fast -- --test-threads=2` on Linux, 17 suites, 523 passed, 0 failed; `cargo fmt --check` and `cargo clippy --all-targets --all-features -- -D warnings` clean. An earlier run at a load average of 45 timed out 13 Noise transport tests in `src/transport_noise_tests.rs`; `origin/main` timed out the same way then, and all 346 library tests passed once the load fell.

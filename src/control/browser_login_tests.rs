@@ -11,6 +11,8 @@
 
 use super::*;
 
+use crate::DeviceAuthorization;
+
 use std::sync::Mutex;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -29,6 +31,8 @@ enum Reply {
     Stall,
     /// Close the connection without answering.
     HangUp,
+    /// An answer with a `Retry-After` header of this many seconds.
+    Limited(u16, String, u64),
 }
 
 type Route = Arc<dyn Fn(&str, &str, &str) -> Reply + Send + Sync>;
@@ -122,6 +126,14 @@ async fn handle(
         Reply::Answer(status, text) => {
             let answer = format!(
                 "HTTP/1.1 {status} Answer\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{text}",
+                text.len()
+            );
+            let _ = stream.write_all(answer.as_bytes()).await;
+            let _ = stream.shutdown().await;
+        }
+        Reply::Limited(status, text, seconds) => {
+            let answer = format!(
+                "HTTP/1.1 {status} Answer\r\ncontent-type: application/json\r\ncontent-length: {}\r\nretry-after: {seconds}\r\nconnection: close\r\n\r\n{text}",
                 text.len()
             );
             let _ = stream.write_all(answer.as_bytes()).await;
@@ -618,4 +630,90 @@ async fn an_oversized_refusal_is_read_as_its_status_alone() {
     let error = outcome.expect_err("refused");
     assert_eq!(error.status_code(), Some(400));
     assert!(error.api_problem().is_none(), "the body was not read");
+}
+
+const LIMITED: &str = r#"{"code":"rate_limited"}"#;
+
+#[tokio::test]
+async fn a_limited_configuration_keeps_its_retry_after() {
+    let api = Api::start(Arc::new(|_: &str, _: &str, _: &str| {
+        Reply::Limited(429, LIMITED.into(), 7)
+    }))
+    .await;
+    let mut control = plane(&api);
+    let error = control
+        .browser_login(BrowserLoginOptions {
+            open_browser: false,
+            ..Default::default()
+        })
+        .await
+        .expect_err("limited");
+    assert_eq!(error.status_code(), Some(429));
+    assert_eq!(error.retry_after(), Some(Duration::from_secs(7)));
+}
+
+#[tokio::test]
+async fn a_limited_exchange_keeps_its_retry_after_through_the_scrub_and_is_not_retried() {
+    let api = Api::start(Arc::new(|method: &str, _: &str, _: &str| match method {
+        "GET" => Reply::Answer(200, CONFIG.into()),
+        _ => Reply::Limited(429, LIMITED.into(), 7),
+    }))
+    .await;
+    let (url, task) = sign_in(plane(&api)).await;
+    let (port, state) = read_url(&url);
+    browse(port, &format!("/callback?code=c&state={state}")).await;
+    let (_, outcome) = task.await.expect("the sign-in task");
+    let error = outcome.expect_err("limited");
+    assert_eq!(error.status_code(), Some(429));
+    assert_eq!(error.retry_after(), Some(Duration::from_secs(7)));
+    let exchanges = api
+        .seen()
+        .iter()
+        .filter(|line| line.starts_with("POST"))
+        .count();
+    assert_eq!(
+        exchanges,
+        1,
+        "the exchange is never retried: {:?}",
+        api.seen()
+    );
+}
+
+#[tokio::test]
+async fn a_limited_device_login_poll_keeps_its_retry_after() {
+    let api = Api::start(Arc::new(|_: &str, _: &str, _: &str| {
+        Reply::Limited(429, LIMITED.into(), 7)
+    }))
+    .await;
+    let mut control = plane(&api);
+    let authorization = DeviceAuthorization {
+        device_code: "dc".into(),
+        user_code: "ABCD-EFGH".into(),
+        verification_uri: "https://thalovant.com/activate".into(),
+        verification_uri_complete: None,
+        expires_in: Some(900),
+        interval: Some(0),
+        raw: Map::new(),
+    };
+    let error = control
+        .poll_device_login(&authorization)
+        .await
+        .expect_err("limited");
+    assert_eq!(error.status_code(), Some(429));
+    assert_eq!(error.retry_after(), Some(Duration::from_secs(7)));
+}
+
+#[test]
+fn the_scrub_keeps_the_header_wait() {
+    let mut body = Map::new();
+    body.insert("code".into(), Value::String("rate_limited".into()));
+    let error = ThalovantError::ApiResponse {
+        status_code: 429,
+        detail: "slow down".into(),
+        problem: Some(Box::new(
+            ApiProblem::from(body).with_header_wait(Some(Duration::from_secs(7))),
+        )),
+    };
+    let scrubbed = without_secrets(error, &["secret"]);
+    assert_eq!(scrubbed.retry_after(), Some(Duration::from_secs(7)));
 }

@@ -997,8 +997,8 @@ impl ControlPlane {
     /// answer returns it, five seconds longer after a `slow_down`.
     async fn device_token_once(&self, device_code: &str, interval: Duration) -> Result<Value> {
         let body = json!({ "device_code": device_code });
-        let (status, text) = self
-            .send_request("POST", "/v1/auth/device/token", Some(body), None, false)
+        let (status, text, header_wait) = self
+            .send_request_full("POST", "/v1/auth/device/token", Some(body), None, false)
             .await?;
         if status.is_success() {
             if text.trim().is_empty() {
@@ -1043,8 +1043,8 @@ impl ControlPlane {
                 problem,
             }),
             // Every other failure through the one builder, so it carries what
-            // the API said like any other call.
-            _ => Err(api_response_error(status, &text)),
+            // the API said like any other call, its Retry-After wait included.
+            _ => Err(api_response_error(status, &text).with_header_wait(header_wait)),
         }
     }
 
