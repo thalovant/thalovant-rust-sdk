@@ -23,7 +23,7 @@ No. `Debug` prints `text: <N chars>`; the request still carries the text.
 
 ## Can an intercom error show the text I announced?
 
-No. Every intercom method drops each `input` and `ctx` member of the API's error body, at any depth, before the error and its display line are made (`without_echoes`, `src/control.rs`), so `{}`, `{:?}`, `api_problem()` and `api_detail()` cannot repeat the text, a room or a group. The API already leaves them out of an intercom 422.
+Not through `input` or `ctx`. Every intercom method drops each `input` and `ctx` member of the API's error body, at any depth, before the error and its display line are made (`without_echoes`, `src/control.rs`), so `{}`, `{:?}`, `api_problem()` and `api_detail()` carry neither. Members are removed, not text: a sentence the API wrote into `detail` or `message` is kept as sent. The API leaves the text out of its intercom errors.
 
 ## How long should I wait after a 429?
 

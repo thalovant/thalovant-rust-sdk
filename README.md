@@ -564,8 +564,9 @@ sending again, and use a new key, because the same key replays the failed record
 `Some(ApiRefusal::NotCancellable)` (409) or `Some(ApiRefusal::Plan)` (HTTP 402, or 403 with
 `plan_limit`); `error.is_rate_limited()` is a 429, and `error.retry_after()` says how long to
 wait (the problem's `retry_after_seconds`, else the `Retry-After` or `RateLimit-Reset` header).
-The error of an intercom call keeps no `input` or `ctx` member of the API's body, at any depth,
-so it cannot repeat the text, a room or a group.
+The error of an intercom call keeps no `input` or `ctx` member of the API's body, at any depth
+(where a validation error repeats the text, a room or a group); members are removed, not text,
+so a sentence the API wrote into `detail` or `message` is kept as sent.
 
 ## When the hub says nothing
 
