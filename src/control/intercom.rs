@@ -41,7 +41,8 @@ impl ControlPlane {
                 None,
                 true,
             )
-            .await?;
+            .await
+            .map_err(without_echoes)?;
         Ok(serde_json::from_value(value)?)
     }
 
@@ -73,7 +74,8 @@ impl ControlPlane {
                 None,
                 true,
             )
-            .await?;
+            .await
+            .map_err(without_echoes)?;
         Ok(serde_json::from_value(value)?)
     }
 
@@ -92,7 +94,8 @@ impl ControlPlane {
                 None,
                 true,
             )
-            .await?;
+            .await
+            .map_err(without_echoes)?;
         Ok(serde_json::from_value(value)?)
     }
 
@@ -117,7 +120,10 @@ impl ControlPlane {
         let body = speaker_update_body(update)?;
         let route = format!("/speakers/{}", segment("client_id", client_id)?);
         let path = intercom_path(hub_id, &route)?;
-        let value = self.request("PATCH", &path, Some(body), None, true).await?;
+        let value = self
+            .request("PATCH", &path, Some(body), None, true)
+            .await
+            .map_err(without_echoes)?;
         Ok(serde_json::from_value(value)?)
     }
 
@@ -234,7 +240,8 @@ impl ControlPlane {
         }
         let (value, replayed) = self
             .request_replayed("POST", &path, Some(body), headers, true)
-            .await?;
+            .await
+            .map_err(without_echoes)?;
         let mut announcement: Announcement = serde_json::from_value(value)?;
         announcement.replayed = replayed;
         if !options.wait || !announcement.is_sending() {
@@ -292,7 +299,8 @@ impl ControlPlane {
         );
         let value = self
             .request("GET", &intercom_path(hub_id, &route)?, None, None, true)
-            .await?;
+            .await
+            .map_err(without_echoes)?;
         Ok(serde_json::from_value(value)?)
     }
 
@@ -327,7 +335,8 @@ impl ControlPlane {
         );
         let value = self
             .request("POST", &intercom_path(hub_id, &route)?, None, None, true)
-            .await?;
+            .await
+            .map_err(without_echoes)?;
         Ok(serde_json::from_value(value)?)
     }
 
@@ -357,7 +366,10 @@ impl ControlPlane {
         if !params.is_empty() {
             path = format!("{path}?{}", params.join("&"));
         }
-        let value = self.request("GET", &path, None, None, true).await?;
+        let value = self
+            .request("GET", &path, None, None, true)
+            .await
+            .map_err(without_echoes)?;
         Ok(serde_json::from_value(value)?)
     }
 }

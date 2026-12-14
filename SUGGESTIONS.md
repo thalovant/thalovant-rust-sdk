@@ -6,12 +6,6 @@
 - **Proposal:** switch `rustls`, `tokio-rustls`, reqwest (`rustls-tls` with aws-lc-rs) and tokio-tungstenite to the aws-lc-rs provider, and install `rustls::crypto::aws_lc_rs::default_provider()` in `ensure_rustls_provider`.
 - **Impact:** hybrid X25519MLKEM768 key exchange with servers that offer it; every user then builds aws-lc-sys (a C compiler and CMake; NASM on Windows unless prebuilt), and the minimum Rust version may move. Check the macOS, Windows and Linux CI jobs and a cross build for a small target first.
 
-## Scrub `input` and `ctx` from the problem on intercom calls
-
-- **Problem:** the problem keeps the whole API body; a regression in the API's error middleware would put the announcement text there (review L5).
-- **Proposal:** in `announce`, drop `input` and `ctx` from the problem.
-- **Impact:** low; defence in depth.
-
 ## A timezone source for quiet hours
 
 - **Problem:** `valid_timezone` (`src/intercom.rs`) checks only the shape of a name, because `chrono-tz` would add seven crates and bake one tzdata release into the SDK (see `AUDIT.md`). `Mars/Phobos` is the API's 422.
@@ -24,21 +18,9 @@
 - **Proposal:** an `intercom-vectors.json` in the Python reference (validation and error-kind cases), claimed by the capability.
 - **Impact:** low effort; one more file for every consumer.
 
-## 1. Read a 429's wait from the error
-
-- **Problem:** chat-app rate limits (`bridge_rate_limited`, `bridge_network_rate_limited`) put the wait only in `Retry-After`, which no public accessor exposes (`AUDIT.md` item 1).
-- **Proposed solution:** keep the header's wait beside the body inside `ApiProblem` (a private member, so no public type changes) and add `ThalovantError::retry_after() -> Option<Duration>`: the body's `retry_after_seconds`, else the header.
-- **Impact:** callers back off for the time the API asks instead of guessing; additive.
-
-## 2. Put `fields` in the shared api-error vectors
-
-- **Problem:** `fields` is read by every SDK but proved only by each SDK's own tests (`AUDIT.md` item 3).
-- **Proposed solution:** add a `bridge_settings_invalid` case with `fields` (and a nested-`detail` one) to the Python reference's `api-error-vectors.json`, and add `fields` to what each SDK records.
-- **Impact:** one behaviour, one set of vectors across the SDKs.
-
 ## 3. Type the other control-plane reads
 
-- **Problem:** hubs, memory and runtime groups return raw JSON (`AUDIT.md` item 4), so each caller picks fields by hand.
+- **Problem:** hubs, memory and runtime groups return raw JSON (`AUDIT.md` item 3), so each caller picks fields by hand.
 - **Proposed solution:** typed models in the style of `src/chat_apps.rs` (`#[non_exhaustive]` structs, open enums), behind new methods so the `Value` ones keep working.
 - **Impact:** fewer field-name mistakes in callers; larger API surface to maintain.
 
@@ -68,7 +50,7 @@
 
 ## 8. Browser-neutral messages for the reused sign-in outcomes
 
-- **Problem:** `browser_login` returns `DeviceAuthorizationExpired` for a browser that did not come back, and its message tells the person to call `login_with_browser` again for a new code (`AUDIT.md` item 7).
+- **Problem:** `browser_login` returns `DeviceAuthorizationExpired` for a browser that did not come back, and its message tells the person to call `login_with_browser` again for a new code (`AUDIT.md` item 6).
 - **Proposed solution:** in the next minor release, reword both unit variants' messages so that they fit either flow ("the sign-in was not approved in time; start a new sign-in"), recorded in the changelog as a message change, with every SDK's wording checked at once.
 - **Impact:** clearer errors for the person signing in; any caller that matched on the message text (not the variant) would notice.
 
@@ -86,6 +68,6 @@
 
 ## 11. A timeout for every control-plane request
 
-- **Problem:** only a browser sign-in's two requests are bounded (10 s); every other `ControlPlane` call waits as long as the API takes (`AUDIT.md` item 10), where the Python reference bounds every request at 10 s.
+- **Problem:** only a browser sign-in's two requests are bounded (10 s); every other `ControlPlane` call waits as long as the API takes (`AUDIT.md` item 9), where the Python reference bounds every request at 10 s.
 - **Proposed solution:** a client-wide default request timeout on the reqwest client built in `ControlPlane::new`, with a way to change it, noted in the changelog as a behaviour change, alongside the other SDKs.
 - **Impact:** a stalled API cannot hold any call for good; a call that legitimately takes longer (a large inventory) would need the knob.

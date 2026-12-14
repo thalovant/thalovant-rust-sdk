@@ -21,6 +21,18 @@ An id that is `.`, `..`, empty, or holds `/`, `?`, `#`, a backslash or a control
 ## Does `{:?}` on `AnnounceOptions` print the text?
 No. `Debug` prints `text: <N chars>`; the request still carries the text.
 
+## Can an intercom error show the text I announced?
+
+Not through `input` or `ctx`. Every intercom method drops each `input` and `ctx` member of the API's error body, at any depth, before the error and its display line are made (`without_echoes`, `src/control.rs`), so `{}`, `{:?}`, `api_problem()` and `api_detail()` carry neither. Members are removed, not text: a sentence the API wrote into `detail` or `message` is kept as sent. The API leaves the text out of its intercom errors.
+
+## How long should I wait after a 429?
+
+`error.retry_after()`: the problem's `retry_after_seconds`, else the `Retry-After` header, else `RateLimit-Reset`. It is `None` when the API named no wait, and for a 429 whose body is not JSON (the API's own rate limiter answers in plain text). `wait_for_admission` rides out a 429 for that wait on its own.
+
+## Why is `api_detail()` set now for `urgent_scope_required`?
+
+Since 0.19.6 `api_detail()` reads the problem's `message` when it has no `detail` sentence; the intercom refusals put their sentence there.
+
 ## Why does an urgent `announce` fail with `ApiRefusal::UrgentScopeRequired`?
 `priority` urgent (and so every `repeat`) needs the scope `intercom:urgent` in addition to `intercom:send`. Nothing implies it. Nothing was spent: no rate token, no hub call. Sign in again with the scope (a paid plan), or send a normal announcement. `kind.is_auth()` is true for it.
 

@@ -80,8 +80,23 @@ pub type Result<T> = std::result::Result<T, ThalovantError>;
 /// every secret-named key and prints every validation error's `input` as
 /// `[omitted]`, so `{:?}` and an `unwrap()` panic never print one; reading
 /// the map directly gives the values as they are.
-#[derive(Clone, PartialEq, Eq, Default)]
-pub struct ApiProblem(Map<String, Value>);
+#[derive(Clone, Default)]
+pub struct ApiProblem {
+    body: Map<String, Value>,
+    /// How long the response's `Retry-After` (else `RateLimit-Reset`)
+    /// header asked the caller to wait; read by
+    /// [`ThalovantError::retry_after`]. Not part of the body, so two
+    /// problems with the same body are equal whatever their headers said.
+    header_wait: Option<Duration>,
+}
+
+impl PartialEq for ApiProblem {
+    fn eq(&self, other: &Self) -> bool {
+        self.body == other.body
+    }
+}
+
+impl Eq for ApiProblem {}
 
 impl ApiProblem {
     /// The body's machine-readable code, such as `platform_image_required` or
@@ -92,7 +107,7 @@ impl ApiProblem {
     /// the API's Problem+JSON handler normally lifts), that object's `code`
     /// under the same rule; else `None`. Returned exactly as sent.
     pub fn code(&self) -> Option<&str> {
-        problem_text(self.0.get("code")).or_else(|| problem_text(self.nested()?.get("code")))
+        problem_text(self.body.get("code")).or_else(|| problem_text(self.nested()?.get("code")))
     }
 
     /// The API's own sentence, whole and exactly as sent: never trimmed,
@@ -100,53 +115,88 @@ impl ApiProblem {
     ///
     /// `detail` when it is a string with at least one non-whitespace
     /// character; else, when `detail` is itself an object, that object's
-    /// `detail` under the same rule; else `None`.
+    /// `detail` under the same rule; else `message` under the same rule, at
+    /// the top and then inside that object (the intercom refusals, such as
+    /// `urgent_scope_required`, carry their sentence there); else `None`.
     pub fn detail(&self) -> Option<&str> {
-        problem_text(self.0.get("detail")).or_else(|| problem_text(self.nested()?.get("detail")))
+        problem_text(self.body.get("detail"))
+            .or_else(|| problem_text(self.nested()?.get("detail")))
+            .or_else(|| problem_text(self.body.get("message")))
+            .or_else(|| problem_text(self.nested()?.get("message")))
     }
 
     /// The names of the settings or secrets a refusal is about, such as
     /// `["homeserver"]` on a 422 `bridge_url_not_public`: never their values.
     ///
-    /// The string entries of `fields` when it is a list with at least one;
-    /// else, when `detail` is itself an object, that object's `fields` under
-    /// the same rule; else empty. Entries that are not strings are skipped.
+    /// The string entries of `fields` when it is a list, even one that names
+    /// nothing; else, when `detail` is itself an object, the string entries
+    /// of that object's `fields` list; else empty. Entries that are not
+    /// strings are skipped.
     pub fn fields(&self) -> Vec<&str> {
-        let top = field_names(Some(&self.0));
-        if top.is_empty() {
-            field_names(self.nested())
-        } else {
-            top
-        }
+        field_names(Some(&self.body))
+            .or_else(|| field_names(self.nested()))
+            .unwrap_or_default()
     }
 
     /// One member of the body, for example `allowed_images`.
     pub fn get(&self, key: &str) -> Option<&Value> {
-        self.0.get(key)
+        self.body.get(key)
     }
 
     /// The whole body.
     pub fn as_map(&self) -> &Map<String, Value> {
-        &self.0
+        &self.body
     }
 
     /// The whole body, owned.
     pub fn into_map(self) -> Map<String, Value> {
-        self.0
+        self.body
     }
 
     fn nested(&self) -> Option<&Map<String, Value>> {
-        self.0.get("detail").and_then(Value::as_object)
+        self.body.get("detail").and_then(Value::as_object)
+    }
+
+    /// The `retry_after_seconds` the body names: at its top, or inside a
+    /// `detail` that is itself an object (FastAPI's envelope, which is how
+    /// the API sends its rate limits). A non-negative number, or nothing.
+    pub(crate) fn body_wait(&self) -> Option<Duration> {
+        [Some(&self.body), self.nested()]
+            .into_iter()
+            .flatten()
+            .find_map(|source| {
+                source
+                    .get("retry_after_seconds")
+                    .and_then(Value::as_f64)
+                    .filter(|seconds| *seconds >= 0.0)
+            })
+            // Longer than a Duration holds is longer than any wait.
+            .map(|seconds| Duration::try_from_secs_f64(seconds).unwrap_or(Duration::MAX))
+    }
+
+    /// The same body, with the wait the response's headers asked for.
+    pub(crate) fn with_header_wait(mut self, wait: Option<Duration>) -> Self {
+        self.header_wait = wait;
+        self
+    }
+
+    /// The same problem without any `input` or `ctx` member, at any depth:
+    /// the members a validation error repeats the request in.
+    pub(crate) fn without_echoes(self) -> Self {
+        Self {
+            body: crate::redact::drop_echoes(&self.body),
+            header_wait: self.header_wait,
+        }
     }
 }
 
-/// The string entries of a body's `fields` list, in order.
-fn field_names(source: Option<&Map<String, Value>>) -> Vec<&str> {
+/// The string entries of a body's `fields` when it is a list; `None` when
+/// there is no list.
+fn field_names(source: Option<&Map<String, Value>>) -> Option<Vec<&str>> {
     source
         .and_then(|source| source.get("fields"))
         .and_then(Value::as_array)
         .map(|entries| entries.iter().filter_map(Value::as_str).collect())
-        .unwrap_or_default()
 }
 
 /// A string with something in it, exactly as sent; anything else is absent.
@@ -160,13 +210,16 @@ impl Deref for ApiProblem {
     type Target = Map<String, Value>;
 
     fn deref(&self) -> &Self::Target {
-        &self.0
+        &self.body
     }
 }
 
 impl From<Map<String, Value>> for ApiProblem {
     fn from(map: Map<String, Value>) -> Self {
-        Self(map)
+        Self {
+            body: map,
+            header_wait: None,
+        }
     }
 }
 
@@ -177,7 +230,7 @@ impl fmt::Debug for ApiProblem {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_tuple("ApiProblem")
             .field(&crate::redact::redact_map(
-                &crate::redact::omit_echoed_inputs(&self.0),
+                &crate::redact::omit_echoed_inputs(&self.body),
             ))
             .finish()
     }
@@ -878,6 +931,41 @@ impl ThalovantError {
     /// says how long to wait, when the body names it.
     pub fn is_rate_limited(&self) -> bool {
         self.status_code() == Some(429)
+    }
+
+    /// How long the API asked the caller to wait before trying again, when
+    /// it said: the problem's `retry_after_seconds` (at its top, or inside a
+    /// `detail` that is itself an object), else the response's
+    /// `Retry-After` header in whole seconds, else its `RateLimit-Reset`.
+    /// Chat app rate limits (`bridge_rate_limited`,
+    /// `bridge_network_rate_limited`) name the wait only in `Retry-After`.
+    ///
+    /// Read from an answer whose body is a JSON object. A 429 whose body is
+    /// not one (the API's own rate limiter answers in plain text) has no
+    /// problem to carry the header, so this is `None` for it: back off on
+    /// your own schedule then. An HTTP-date `Retry-After` is not read.
+    /// `None` for every other error.
+    pub fn retry_after(&self) -> Option<Duration> {
+        let problem = self.api_problem()?;
+        problem.body_wait().or(problem.header_wait)
+    }
+
+    /// The same error, with the wait a response's headers asked for kept on
+    /// its problem, for [`ThalovantError::retry_after`]. An error with no
+    /// problem is returned as it is.
+    pub(crate) fn with_header_wait(self, wait: Option<Duration>) -> Self {
+        match self {
+            Self::ApiResponse {
+                status_code,
+                detail,
+                problem: Some(problem),
+            } => Self::ApiResponse {
+                status_code,
+                detail,
+                problem: Some(Box::new(problem.with_header_wait(wait))),
+            },
+            other => other,
+        }
     }
 
     /// The connection that already holds a hub's link, on an

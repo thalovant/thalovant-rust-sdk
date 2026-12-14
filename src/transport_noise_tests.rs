@@ -278,6 +278,10 @@ fn tls_fixture() -> (TlsAcceptor, Vec<u8>, Vec<u8>) {
     let cert = certified.cert.der().clone();
     let pem = certified.cert.pem().into_bytes();
     let key = PrivatePkcs8KeyDer::from(certified.signing_key.serialize_der());
+    // rustls 0.23.49 deprecates `builder()` in favour of naming the provider;
+    // this test server uses the one `ensure_rustls_provider` installed, as
+    // `src/tls.rs` does (AUDIT.md, 2026-12-09).
+    #[allow(deprecated)]
     let config = rustls::ServerConfig::builder()
         .with_no_client_auth()
         .with_single_cert(vec![cert.clone()], key.into())

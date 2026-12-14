@@ -77,6 +77,7 @@ fn produced(error: &ThalovantError) -> Value {
         "status": error.status_code(),
         "code": error.api_code(),
         "detail": error.api_detail(),
+        "fields": error.api_fields(),
         "problem": error
             .api_problem()
             .map(|problem| Value::Object(problem.as_map().clone())),
@@ -238,4 +239,56 @@ fn the_vectors_cover_every_shape_the_rules_name() {
     );
     assert!(expects.iter().any(|e| detail(e).contains('\n')));
     assert!(cases.iter().any(|case| case["message_excludes"].is_array()));
+}
+
+#[test]
+fn a_message_is_the_detail_only_when_there_is_no_detail_sentence() {
+    let said = "An urgent announcement needs the intercom:urgent scope as well as intercom:send.";
+    let detail = |body: Value| {
+        ApiProblem::from(body.as_object().expect("an object").clone())
+            .detail()
+            .map(str::to_string)
+    };
+    assert_eq!(
+        detail(json!({"code": "urgent_scope_required", "message": said})).as_deref(),
+        Some(said)
+    );
+    assert_eq!(
+        detail(json!({"detail": {"message": said}})).as_deref(),
+        Some(said)
+    );
+    assert_eq!(
+        detail(json!({"detail": "Sentence.", "message": said})).as_deref(),
+        Some("Sentence.")
+    );
+    assert_eq!(
+        detail(json!({"detail": {"detail": "Inner.", "message": said}})).as_deref(),
+        Some("Inner.")
+    );
+    assert_eq!(detail(json!({"message": " "})), None);
+    assert_eq!(detail(json!({"message": 42})), None);
+}
+
+#[test]
+fn a_fields_list_at_the_top_wins_even_when_it_names_nothing() {
+    let fields = |body: Value| {
+        ApiProblem::from(body.as_object().expect("an object").clone())
+            .fields()
+            .into_iter()
+            .map(str::to_string)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        fields(json!({"fields": [], "detail": {"fields": ["homeserver"]}})),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        fields(json!({"fields": [7], "detail": {"fields": ["homeserver"]}})),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        fields(json!({"fields": "homeserver", "detail": {"fields": ["homeserver"]}})),
+        vec!["homeserver".to_string()]
+    );
+    assert_eq!(fields(json!({"detail": "no list"})), Vec::<String>::new());
 }
