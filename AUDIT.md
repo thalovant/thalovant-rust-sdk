@@ -1,5 +1,9 @@
 # Audit
 
+## 2026-12-14: fixed in 0.19.9, credentials in URLs `Url::parse` refuses
+
+`redact_endpoint_credentials` (`src/protocols.rs`) returned a value `Url::parse` refused unchanged, and `strip_url_userinfo` (`src/redact.rs`) only looked at strings containing `://` that parsed. So `user:pw@` stayed in `https://user:pw@host:99999`, `//user:pw@host`, a broken IPv6 literal or a value with leading whitespace, in `Debug` output and in redacted bootstrap results. Both now cut the raw authority (`parity_0_14_2` tests).
+
 ## 2026-12-14: fixed (CodeRabbit, PR 104): `retry_after()` lost the header wait on the sign-in paths
 
 `device_token_once` (`src/control.rs`) read the poll through `send_request`, which drops the headers; `bounded_request` (`src/control/browser_login.rs`) never read them; and `without_secrets` rebuilt the problem through `From<Map>`, which sets no header wait. A 429 whose JSON body named no `retry_after_seconds` therefore read `retry_after() == None` on the device-login poll, the browser configuration and the code exchange. Each path now keeps the `Retry-After` (else `RateLimit-Reset`) wait; the exchange is still never retried. Tests: `src/control/browser_login_tests.rs` (`a_limited_configuration_keeps_its_retry_after`, `a_limited_exchange_keeps_its_retry_after_through_the_scrub_and_is_not_retried`, `a_limited_device_login_poll_keeps_its_retry_after`, `the_scrub_keeps_the_header_wait`).

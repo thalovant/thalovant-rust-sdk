@@ -1,6 +1,12 @@
 # Changelog
 
-## 0.19.6 — Unreleased
+## 0.19.9 — Unreleased
+
+Acknowledges the newest Python reference, digest `1c4d9d53a07d` (thalovant-python-sdk #124 and #126 on top of 0.14.2).
+
+- **Redaction cuts `user:password@` from the raw authority** (`redact_endpoint_credentials` in `src/protocols.rs`, which `strip_url_userinfo` in `src/redact.rs` now uses for every string). A value `Url::parse` refuses (a port that is no number, an empty host, a broken IPv6 literal), a scheme-less `//user:pw@host`, leading whitespace, one slash or backslashes after the scheme, and a tab inside the scheme lose their credentials too. The host and the rest stay as written; a trailing `/` is no longer dropped. A backslash ends the authority only for a special scheme (`http`, `https`, `ws`, `wss`, `ftp`, `file`, or none written), so `mqtt://user:pw\@host` is cut too. The copy without tabs and newlines only locates the credentials: the cut is made in the original text, so a newline in the path stays.
+
+## 0.19.6 — 2026-12-14
 
 Ports thalovant-python-sdk 0.14.2 (reference digest `98ab2609ccfd`; its `docs/0.14.2-porting.md` is the brief). Everything is additive.
 

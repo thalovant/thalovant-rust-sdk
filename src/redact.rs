@@ -150,15 +150,15 @@ fn redact_value_scoped(value: &Value, in_identity_bundle: bool) -> Value {
 
 /// `text` with `user:password@` removed when it is a URL carrying it (a
 /// data-plane endpoint written `wss://user:pass@host`); any other string as is.
+///
+/// Read from the raw text, so a URL that does not parse, a scheme-less
+/// `//user:pw@host` and the lenient spellings lose it too, and the rest stays
+/// as written (see [`crate::protocols::redact_endpoint_credentials`]).
 pub(crate) fn strip_url_userinfo(text: &str) -> String {
-    if text.contains("://") && text.contains('@') {
-        if let Ok(url) = reqwest::Url::parse(text) {
-            if !url.username().is_empty() || url.password().is_some() {
-                return crate::protocols::redact_endpoint_credentials(text);
-            }
-        }
+    if !text.contains('@') {
+        return text.to_string();
     }
-    text.to_string()
+    crate::protocols::redact_endpoint_credentials(text)
 }
 
 fn redact_map_scoped(map: &Map<String, Value>, in_identity_bundle: bool) -> Map<String, Value> {
