@@ -1,5 +1,10 @@
 # Audit
 
+
+## 2026-12-15 - Open: userinfo kept in `https:user:pw@host`
+
+The URL redaction (`default_master`, endpoints) requires at least one slash or backslash after the scheme. A special scheme (`http`, `https`, `ws`, `wss`, `ftp`, `file`) needs none: URL parsers read `https:user:pw@host` as `https://user:pw@host`, so its password stays in the redacted output and in the identity's printed form. Found by CodeRabbit on this PR; the same gap is in thalovant-python-sdk 0.14.2, and the Node SDK covers the form. Not fixed here: a fix belongs in the Python reference first, then each port.
+
 ## 2026-12-14: fixed in 0.19.9, credentials in URLs `Url::parse` refuses
 
 `redact_endpoint_credentials` (`src/protocols.rs`) returned a value `Url::parse` refused unchanged, and `strip_url_userinfo` (`src/redact.rs`) only looked at strings containing `://` that parsed. So `user:pw@` stayed in `https://user:pw@host:99999`, `//user:pw@host`, a broken IPv6 literal or a value with leading whitespace, in `Debug` output and in redacted bootstrap results. Both now cut the raw authority (`parity_0_14_2` tests).
