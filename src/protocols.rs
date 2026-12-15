@@ -366,11 +366,11 @@ pub(crate) fn redact_endpoint_credentials(endpoint: &str) -> String {
 }
 
 /// What precedes a URL's authority: after any leading whitespace, `scheme:` and
-/// one or more slashes or backslashes, or `//` with no scheme.
+/// slashes or backslashes (none needed for a special scheme), or `//` with no scheme.
 fn url_prefix() -> &'static regex::Regex {
     static PREFIX: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     PREFIX.get_or_init(|| {
-        regex::Regex::new(r"^[ \t\r\n]*(?:([A-Za-z][A-Za-z0-9+.\-]*):[/\\]+|//)")
+        regex::Regex::new(r"^[ \t\r\n]*(?:([A-Za-z][A-Za-z0-9+.\-]*):[/\\]*|//)")
             .expect("the URL prefix pattern compiles")
     })
 }
@@ -390,6 +390,11 @@ fn userinfo_span(value: &str) -> Option<(usize, usize)> {
             "http" | "https" | "ws" | "wss" | "ftp" | "file"
         )
     });
+    // A special scheme needs no slash (`https:user:pw@host` is `https://user:pw@host` to
+    // a URL reader); any other scheme needs at least one slash or backslash.
+    if !special && captures.get(0)?.as_str().ends_with(':') {
+        return None;
+    }
     let rest = &value[start..];
     let end = rest
         .find(|character: char| {
@@ -459,6 +464,14 @@ mod parity_0_14_2 {
             ),
             (r"mqtt://zoe:pw\@host.example/x", "mqtt://host.example/x"),
             (r"mqtts://zoe:pw\@host.example", "mqtts://host.example"),
+            // A special scheme needs no slash; any other scheme still needs one.
+            ("https:zoe:pw@host.example", "https:host.example"),
+            (
+                "WSS:zoe:pw@host.example:8443/x?q=1",
+                "WSS:host.example:8443/x?q=1",
+            ),
+            ("mqtt:zoe@example.com", "mqtt:zoe@example.com"),
+            ("https:host.example/a@b", "https:host.example/a@b"),
             ("", ""),
         ] {
             assert_eq!(redact_endpoint_credentials(given), expected, "{given}");
@@ -472,6 +485,7 @@ mod parity_0_14_2 {
             " https://zoe:sentinel-pw@host.example/x",
             "\thttps://zoe:sentinel-pw@host.example/x",
             "https:/zoe:sentinel-pw@host.example/x",
+            "https:zoe:sentinel-pw@host.example/x",
             r"https:\\zoe:sentinel-pw@host.example/x",
             "HTTPS://zoe:sentinel-pw@host.example/x",
             "ht\ttps://zoe:sentinel-pw@host.example/x",
