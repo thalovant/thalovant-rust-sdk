@@ -392,7 +392,9 @@ fn userinfo_span(value: &str) -> Option<(usize, usize)> {
     });
     let rest = &value[start..];
     let end = rest
-        .find(|character: char| matches!(character, '/' | '?' | '#') || (special && character == '\\'))
+        .find(|character: char| {
+            matches!(character, '/' | '?' | '#') || (special && character == '\\')
+        })
         .unwrap_or(rest.len());
     let at = rest[..end].rfind('@')?;
     Some((start, start + at + 1))
@@ -421,22 +423,40 @@ mod parity_0_14_2 {
     #[test]
     fn redaction_cuts_only_the_userinfo_and_keeps_the_host_as_written() {
         for (given, expected) in [
-            ("https://zoe:pw@host.example:99999/x", "https://host.example:99999/x"),
+            (
+                "https://zoe:pw@host.example:99999/x",
+                "https://host.example:99999/x",
+            ),
             ("https://zoe:pw@:8443", "https://:8443"),
             ("https://zoe:pw@[::1/x", "https://[::1/x"),
-            ("https://zoe:pw@[::1]:8443/x?q=a@b#f", "https://[::1]:8443/x?q=a@b#f"),
+            (
+                "https://zoe:pw@[::1]:8443/x?q=a@b#f",
+                "https://[::1]:8443/x?q=a@b#f",
+            ),
             ("//zoe:pw@host.example/x", "//host.example/x"),
             ("wss://a@b:c@host.example/", "wss://host.example/"),
             ("wss://host.example", "wss://host.example"),
             ("wss://host.example/", "wss://host.example/"),
-            ("wss://host.example/path?next=//x:y@z", "wss://host.example/path?next=//x:y@z"),
+            (
+                "wss://host.example/path?next=//x:y@z",
+                "wss://host.example/path?next=//x:y@z",
+            ),
             ("not a url, zoe@host", "not a url, zoe@host"),
             // The retry without tabs and newlines cuts only the userinfo: the
             // path's own newline and the scheme's tab stay as written.
-            ("ht\ttps://zoe:pw@host.example/a\nb", "ht\ttps://host.example/a\nb"),
-            ("https://zoe:\tpw@host.example/a\nb", "https://host.example/a\nb"),
+            (
+                "ht\ttps://zoe:pw@host.example/a\nb",
+                "ht\ttps://host.example/a\nb",
+            ),
+            (
+                "https://zoe:\tpw@host.example/a\nb",
+                "https://host.example/a\nb",
+            ),
             // A backslash ends the authority of a special scheme only.
-            (r"https://zoe:pw@host.example\path@x", r"https://host.example\path@x"),
+            (
+                r"https://zoe:pw@host.example\path@x",
+                r"https://host.example\path@x",
+            ),
             (r"mqtt://zoe:pw\@host.example/x", "mqtt://host.example/x"),
             (r"mqtts://zoe:pw\@host.example", "mqtts://host.example"),
             ("", ""),
