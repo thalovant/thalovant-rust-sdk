@@ -12,6 +12,8 @@ use std::{
 };
 
 pub const DEFAULT_CONFIG_FILENAME: &str = "config.yaml";
+/// The hub HTTP port used when an identity names none, the same in every Thalovant SDK.
+pub const DEFAULT_PORT: u16 = 5679;
 
 pub fn default_config_path() -> Result<PathBuf> {
     if let Ok(config_home) = env::var("XDG_CONFIG_HOME") {
@@ -193,8 +195,12 @@ impl Identity {
         )?
         .trim_end_matches('/')
         .to_string();
-        let default_port =
-            optional_port(object, "default_port", &["defaultPort", "port"])?.unwrap_or(443);
+        let default_port = optional_port(
+            object,
+            "default_port",
+            &["defaultPort", "port", "hub_http_port"],
+        )?
+        .unwrap_or(DEFAULT_PORT);
         let default_path = normalize_path(optional_string(
             object,
             "default_path",
@@ -233,6 +239,7 @@ impl Identity {
             ("DEFAULT_MASTER", "default_master"),
             ("HUB_HTTP_HOST", "default_master"),
             ("DEFAULT_PORT", "default_port"),
+            ("HUB_HTTP_PORT", "default_port"),
             ("DEFAULT_PATH", "default_path"),
             ("HUB_HTTP_PATH", "default_path"),
             ("HUB_HTTPS_HOST", "hub_https_host"),
@@ -522,6 +529,24 @@ fn normalize_path(path: Option<String>) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn default_port_is_5679_and_every_spelling_is_read() {
+        let base = serde_json::json!({
+            "key": "key", "password": "password", "site": "site", "host": "http://hub.local"
+        });
+        let none = Identity::from_value(base.clone()).unwrap();
+        assert_eq!(none.default_port, 5679);
+        for name in ["default_port", "defaultPort", "port", "hub_http_port"] {
+            let mut value = base.clone();
+            value[name] = serde_json::json!(5681);
+            assert_eq!(
+                Identity::from_value(value).unwrap().default_port,
+                5681,
+                "{name}"
+            );
+        }
+    }
+
     use super::*;
     use crate::{
         client::Client,

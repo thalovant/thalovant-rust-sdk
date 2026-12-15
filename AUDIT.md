@@ -1,5 +1,9 @@
 # Audit
 
+## 2026-12-15: fixed, default port 443 differed from every other SDK
+
+A hand-written identity with a host and no port got 443 here and 5679 elsewhere, and `hub_http_port` was ignored. `DEFAULT_PORT` (`src/identity.rs`) is now 5679 and the alias is read. Behaviour change for such identities; sign-in identities name their port.
+
 
 ## 2026-12-15: known trade-off, slashless special-scheme text loses what precedes `@`
 
