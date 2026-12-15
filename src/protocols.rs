@@ -466,7 +466,10 @@ mod parity_0_14_2 {
             (r"mqtts://zoe:pw\@host.example", "mqtts://host.example"),
             // A special scheme needs no slash; any other scheme still needs one.
             ("https:zoe:pw@host.example", "https:host.example"),
-            ("WSS:zoe:pw@host.example:8443/x?q=1", "WSS:host.example:8443/x?q=1"),
+            (
+                "WSS:zoe:pw@host.example:8443/x?q=1",
+                "WSS:host.example:8443/x?q=1",
+            ),
             ("mqtt:zoe@example.com", "mqtt:zoe@example.com"),
             ("https:host.example/a@b", "https:host.example/a@b"),
             ("", ""),
