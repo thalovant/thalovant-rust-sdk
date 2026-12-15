@@ -205,7 +205,7 @@
       "reason": "Applicable public behavior is implemented and exercised by the named regression suites and shared fixtures. Rust unit tests are colocated with their implementation; complete tested modules are recorded as test evidence and exports/delegates as implementation evidence. The key-folder rule: Client::from_file, from_config_file and from_config call RuntimeTransport::use_identity_file (src/transport.rs), which keeps noise_key and noise_pins.json in the identity file's own folder unless a folder is named -- the default folder is the config file's, so ~/.config/thalovant/identity.json changes nothing -- and falls back to the default for a folder it cannot write; the first handshake from that folder copies (never moves) the key and the pin file from the default folder when a pin there is filed under this hub's node id (adopt_legacy_key in src/noise_store.rs). Identity keeps its public fields. src/transport_noise_tests.rs holds the folder choice, the copy (once, only for a key that met this hub, 0600, the old folder untouched) and a real handshake that connects over KK with the copied key; the paths are platform paths, so there is no vector. 0.9.5 reference: Identity::endpoint_for(HubProtocol::Wss) falls back to a wss:// or ws:// default_master (any case) when the identity names no WSS endpoint, as a setup-link identity did; an explicit endpoint wins, an http(s) master gives none, the master is never MQTT, and a hub with protocols.wss disabled keeps HTTPS (src/identity.rs unit tests). Reference 1c4d9d53a07d (Python #124/#126): redact_endpoint_credentials (protocols.rs) cuts user:password@ from the raw authority up to its last @, including values Url::parse refuses, scheme-less //user:pw@host and lenient spellings, keeping the host as written; strip_url_userinfo (redact.rs) uses it for every string (parity_0_14_2 tests in protocols.rs).",
       "status": "required",
       "tests": {
-        "src/identity.rs": "853c6fcd5165550d3a573c0322d600011cfeba382107b0a627b0133a22fb4fd2",
+        "src/identity.rs": "7ced482ce753dd0e2252a9e17e409c9e8cd811b5a757da247b8298db88784f5d",
         "src/transport_noise_tests.rs": "3ef19a457918fe792fd7085ac4b6f60bae8b6dabdd0ad8c27fa0641f97d6f4cb"
       }
     },
@@ -371,7 +371,8 @@
     "98ab2609ccfd515ceff2fd0aa4e6010594a0087238260a858bd1e87273f811f5",
     "1c4d9d53a07deb48516ea65c88660ac860aba3f0ab8a1e180dff4cef465f3f02",
     "2638e2de626f227fcb0b2f1e63b536276b8b63ed767a1183c7ddaa2072b4d6b2",
-    "1e106dbdbdbb49734a0bc037d27855efd9301115666ac48e85028bf5de5bbedb"
+    "1e106dbdbdbb49734a0bc037d27855efd9301115666ac48e85028bf5de5bbedb",
+    "1d789d9a59eaa6ab00e820e34ffaf8099d5f4376db46d113998e88fb7dba8f03"
   ],
   "schema_version": 1
 }

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.19.11
+
+- **The default port is 5679, not 443,** when an identity names none, as in the other seven SDKs. `hub_http_port` (and the `THALOVANT_HUB_HTTP_PORT` variable) are read as spellings of `default_port`. An identity written by sign-in names `default_port: 443` itself, so real hubs are unaffected; only a hand-written identity with a host and no port changes (`DEFAULT_PORT` in `src/identity.rs`). Reported by Akrem Ziani (@akremziani).
+
 ## 0.19.10
 
 - **Redaction of `https:user:pw@host`.** A special scheme (`http`, `https`, `ws`, `wss`, `ftp`, `file`) needs no slash for a URL reader, so the password stayed in redacted output and in the identity's printed form. It is now removed, in any letter case; other schemes still need a slash. Follows thalovant-python-sdk #128.
