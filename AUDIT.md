@@ -1,9 +1,9 @@
 # Audit
 
 
-## 2026-12-15 - Open: userinfo kept in `https:user:pw@host`
+## 2026-12-15: fixed, userinfo kept in `https:user:pw@host`
 
-The URL redaction (`default_master`, endpoints) requires at least one slash or backslash after the scheme. A special scheme (`http`, `https`, `ws`, `wss`, `ftp`, `file`) needs none: URL parsers read `https:user:pw@host` as `https://user:pw@host`, so its password stays in the redacted output and in the identity's printed form. Found by CodeRabbit on this PR; the same gap is in thalovant-python-sdk 0.14.2, and the Node SDK covers the form. Not fixed here: a fix belongs in the Python reference first, then each port.
+Found by CodeRabbit in the previous pull request. The URL prefix required a slash or backslash after the scheme, so for a special scheme (`http`, `https`, `ws`, `wss`, `ftp`, `file`) `https:user:pw@host` kept its password in the redacted output and the identity's printed form. the URL prefix regex in `src/protocols.rs` now accepts no slash after a special scheme (case-insensitive) and still requires one for any other scheme, so `mqtt:zoé@example.com` is untouched. Tests: `src/protocols.rs` tests. Same fix as the Python reference thalovant-python-sdk #128.
 
 ## 2026-12-14: fixed in 0.19.9, credentials in URLs `Url::parse` refuses
 
