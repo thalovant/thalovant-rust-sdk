@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.19.10
 
 - **Redaction of `https:user:pw@host`.** A special scheme (`http`, `https`, `ws`, `wss`, `ftp`, `file`) needs no slash for a URL reader, so the password stayed in redacted output and in the identity's printed form. It is now removed, in any letter case; other schemes still need a slash. Follows thalovant-python-sdk #128.
 
