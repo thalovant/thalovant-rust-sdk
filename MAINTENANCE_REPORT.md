@@ -1,5 +1,14 @@
 # Maintenance report
 
+
+## 2026-12-15 - Records Python reference 2638e2de626f
+
+thalovant-python-sdk#127 fixed `repr(ThalovantIdentity)` printing `user:password@` from `default_master` and `_redact_credentials` missing `https:/user:pw@host` and `https:\\user:pw@host`. Re-reviewed here: no leak of `default_master` userinfo in the identity's printed form; its URL redaction handles `https:/user:pw@host` and `https:\\user:pw@host`. No code changed; `contracts/sdk-parity.json` records the new reference digest so Python's release gate can pass.
+
+Verification: `check-sdk-parity.py --workspace . --release` over all eight local consumers: "SDK parity reference and all consumers acceptance records verified". Tests of this SDK were not run for this change (no code touched).
+
+Transparency Report: AI model Claude Sonnet 5.5 (Claude Code). Actions: read this SDK's identity printing and URL redaction, recorded the digest. Oversight: none yet; PR review pending, not merged by the agent.
+
 ## 2026-12-14: Python reference `1c4d9d53a07d` (0.19.9)
 
 Python #124 and #126 changed how `as_dict()` redacts URLs: every URL string, read from its raw authority, keeping the host as written. `redact_endpoint_credentials` (`src/protocols.rs`) now cuts up to the authority's last `@` with the shared pattern (and a copy without tabs and newlines), and `strip_url_userinfo` (`src/redact.rs`) uses it for every string with an `@`. Item 5 of the 0.14.2 brief (the port in `NativeSignIn::code_from`) was already ported in 0.19.6. `contracts/sdk-parity.json` acknowledges the digest with recomputed hashes.
