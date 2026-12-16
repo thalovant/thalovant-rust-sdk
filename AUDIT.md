@@ -1,5 +1,26 @@
 # Audit
 
+## 2026-12-15: fixed, default port 443 differed from every other SDK
+
+A hand-written identity with a host and no port got 443 here and 5679 elsewhere, and `hub_http_port` was ignored. `DEFAULT_PORT` (`src/identity.rs`) is now 5679 and the alias is read. Behaviour change for such identities; sign-in identities name their port.
+
+
+## 2026-12-15: known trade-off, slashless special-scheme text loses what precedes `@`
+
+Redaction runs on every string a hub or client map holds, so plain text that starts like a slashless special-scheme URL, such as `https:meet me @ 5pm` or `file:notes@2026.txt`, is shortened (`https: 5pm`, `file:2026.txt`). A URL reader treats those values as userinfo plus host, so they are cut on purpose: leaking a password costs more than a mangled note. Raised by CodeRabbit on the Go and Rust pull requests; not changed.
+
+## 2026-12-15: fixed, userinfo kept in `https:user:pw@host`
+
+Found by CodeRabbit in the previous pull request. The URL prefix required a slash or backslash after the scheme, so for a special scheme (`http`, `https`, `ws`, `wss`, `ftp`, `file`) `https:user:pw@host` kept its password in the redacted output and the identity's printed form. the URL prefix regex in `src/protocols.rs` now accepts no slash after a special scheme (case-insensitive) and still requires one for any other scheme, so `mqtt:zoé@example.com` is untouched. Tests: `src/protocols.rs` tests. Same fix as the Python reference thalovant-python-sdk #128.
+
+## 2026-12-14: fixed in 0.19.9, credentials in URLs `Url::parse` refuses
+
+`redact_endpoint_credentials` (`src/protocols.rs`) returned a value `Url::parse` refused unchanged, and `strip_url_userinfo` (`src/redact.rs`) only looked at strings containing `://` that parsed. So `user:pw@` stayed in `https://user:pw@host:99999`, `//user:pw@host`, a broken IPv6 literal or a value with leading whitespace, in `Debug` output and in redacted bootstrap results. Both now cut the raw authority (`parity_0_14_2` tests).
+
+## 2026-12-14: fixed (CodeRabbit, PR 104): `retry_after()` lost the header wait on the sign-in paths
+
+`device_token_once` (`src/control.rs`) read the poll through `send_request`, which drops the headers; `bounded_request` (`src/control/browser_login.rs`) never read them; and `without_secrets` rebuilt the problem through `From<Map>`, which sets no header wait. A 429 whose JSON body named no `retry_after_seconds` therefore read `retry_after() == None` on the device-login poll, the browser configuration and the code exchange. Each path now keeps the `Retry-After` (else `RateLimit-Reset`) wait; the exchange is still never retried. Tests: `src/control/browser_login_tests.rs` (`a_limited_configuration_keeps_its_retry_after`, `a_limited_exchange_keeps_its_retry_after_through_the_scrub_and_is_not_retried`, `a_limited_device_login_poll_keeps_its_retry_after`, `the_scrub_keeps_the_header_wait`).
+
 ## 2026-12-14: intercom error privacy, `retry_after`, `message`, `fields` (0.19.6)
 
 Test run behind this entry: `cargo test --all-features --no-fail-fast -- --test-threads=2` on Linux, 17 suites, 523 passed, 0 failed; `cargo fmt --check` and `cargo clippy --all-targets --all-features -- -D warnings` clean. An earlier run at a load average of 45 timed out 13 Noise transport tests in `src/transport_noise_tests.rs`; `origin/main` timed out the same way then, and all 346 library tests passed once the load fell.

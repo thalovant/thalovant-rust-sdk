@@ -174,6 +174,11 @@ impl ApiProblem {
             .map(|seconds| Duration::try_from_secs_f64(seconds).unwrap_or(Duration::MAX))
     }
 
+    /// The wait the response's headers asked for, when they named one.
+    pub(crate) fn header_wait(&self) -> Option<Duration> {
+        self.header_wait
+    }
+
     /// The same body, with the wait the response's headers asked for.
     pub(crate) fn with_header_wait(mut self, wait: Option<Duration>) -> Self {
         self.header_wait = wait;

@@ -18,8 +18,8 @@ use std::time::Duration;
 use serde_json::{json, Map, Value};
 
 use super::{
-    access_token_value, api_response_error, error_text, open_url_in_browser, read_at_most,
-    token_id_value, ControlPlane, DeviceLoginOptions, DEFAULT_DEVICE_LOGIN_TIMEOUT,
+    access_token_value, api_response_error, error_text, header_retry_after, open_url_in_browser,
+    read_at_most, token_id_value, ControlPlane, DeviceLoginOptions, DEFAULT_DEVICE_LOGIN_TIMEOUT,
 };
 
 /// How long each request of a browser sign-in may take, headers and body:
@@ -319,7 +319,7 @@ impl ControlPlane {
     /// `GET /v1/auth/native/config`: where to send the browser, and where to
     /// exchange the code.
     async fn native_sign_in_config(&self) -> Result<NativeSignInConfig> {
-        let (status, body) = self
+        let (status, body, header_wait) = self
             .bounded_request("GET", "/v1/auth/native/config", None)
             .await?;
         if status == reqwest::StatusCode::NOT_FOUND {
@@ -334,7 +334,7 @@ impl ControlPlane {
             });
         }
         if !status.is_success() {
-            return Err(api_response_error(status, &body));
+            return Err(api_response_error(status, &body).with_header_wait(header_wait));
         }
         // A 2xx the SDK cannot use is an error with no status, as a token
         // answer's is: the API did not refuse.
@@ -454,11 +454,13 @@ impl ControlPlane {
         // The configuration refuses a token endpoint that could leave the
         // API, and send() refuses any request off the API's origin: the code
         // and the verifier go nowhere else.
-        let (status, text) = self
+        let (status, text, header_wait) = self
             .bounded_request("POST", &config.token_endpoint, Some(body))
             .await?;
         if !status.is_success() {
-            return Err(api_response_error(status, &redacted_body(&text, hidden)));
+            // The wait is kept for the caller; the exchange is never retried.
+            return Err(api_response_error(status, &redacted_body(&text, hidden))
+                .with_header_wait(header_wait));
         }
         let token = serde_json::from_str::<Value>(&text)
             .ok()
@@ -478,22 +480,25 @@ impl ControlPlane {
     /// [`MAX_BROWSER_ANSWER`]. Running out of time is the API out of reach,
     /// with no status, as a request that never got an answer is. A success
     /// longer than the bound is [`ThalovantError::Api`] with no status; a
-    /// refusal longer than it is read as its status alone.
+    /// refusal longer than it is read as its status alone. The wait the
+    /// `Retry-After` (else `RateLimit-Reset`) header named comes with it, read
+    /// before the body is.
     async fn bounded_request(
         &self,
         method: &str,
         path: &str,
         body: Option<Value>,
-    ) -> Result<(reqwest::StatusCode, String)> {
+    ) -> Result<(reqwest::StatusCode, String, Option<Duration>)> {
         let request = async {
             let mut response = self.send(method, path, body, None, false).await?;
             let status = response.status();
+            let header_wait = header_retry_after(response.headers());
             match read_at_most(&mut response, MAX_BROWSER_ANSWER).await? {
-                Some(bytes) => Ok((status, error_text(&bytes))),
+                Some(bytes) => Ok((status, error_text(&bytes), header_wait)),
                 None if status.is_success() => Err(ThalovantError::Api(format!(
                     "the answer is larger than {MAX_BROWSER_ANSWER} bytes"
                 ))),
-                None => Ok((status, String::new())),
+                None => Ok((status, String::new(), header_wait)),
             }
         };
         match tokio::time::timeout(self.browser_request_timeout, request).await {
@@ -523,8 +528,8 @@ pub(super) fn open_in_browser(url: &str, opener: Option<&BrowserOpener>) {
 ///
 /// An API that echoes a request back (a 422 lists each field's `input`)
 /// would otherwise hand the code and the verifier to whoever logs the error.
-/// Always a new error, carrying nothing of the old one but its scrubbed text
-/// and status: none of these variants keeps a cause.
+/// Always a new error, carrying nothing of the old one but its scrubbed text,
+/// its status and its header's wait: none of these variants keeps a cause.
 fn without_secrets(error: ThalovantError, hidden: &[&str]) -> ThalovantError {
     match error {
         ThalovantError::ApiResponse {
@@ -534,8 +539,13 @@ fn without_secrets(error: ThalovantError, hidden: &[&str]) -> ThalovantError {
         } => ThalovantError::ApiResponse {
             status_code,
             detail: scrub_text(&detail, hidden),
-            problem: problem
-                .map(|problem| Box::new(ApiProblem::from(scrub_map(problem.into_map(), hidden)))),
+            // The header's wait is not the body: it crosses the scrub as it is.
+            problem: problem.map(|problem| {
+                let wait = problem.header_wait();
+                Box::new(
+                    ApiProblem::from(scrub_map(problem.into_map(), hidden)).with_header_wait(wait),
+                )
+            }),
         },
         ThalovantError::Api(message) => ThalovantError::Api(scrub_text(&message, hidden)),
         other => other,

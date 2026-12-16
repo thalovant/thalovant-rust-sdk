@@ -997,8 +997,8 @@ impl ControlPlane {
     /// answer returns it, five seconds longer after a `slow_down`.
     async fn device_token_once(&self, device_code: &str, interval: Duration) -> Result<Value> {
         let body = json!({ "device_code": device_code });
-        let (status, text) = self
-            .send_request("POST", "/v1/auth/device/token", Some(body), None, false)
+        let (status, text, header_wait) = self
+            .send_request_full("POST", "/v1/auth/device/token", Some(body), None, false)
             .await?;
         if status.is_success() {
             if text.trim().is_empty() {
@@ -1043,8 +1043,8 @@ impl ControlPlane {
                 problem,
             }),
             // Every other failure through the one builder, so it carries what
-            // the API said like any other call.
-            _ => Err(api_response_error(status, &text)),
+            // the API said like any other call, its Retry-After wait included.
+            _ => Err(api_response_error(status, &text).with_header_wait(header_wait)),
         }
     }
 
@@ -2322,19 +2322,6 @@ impl ControlPlane {
         path: &str,
     ) -> Result<(reqwest::StatusCode, String, Option<Duration>)> {
         self.send_request_full("GET", path, None, None, true).await
-    }
-
-    async fn send_request(
-        &self,
-        method: &str,
-        path: &str,
-        body: Option<Value>,
-        headers: Option<HeaderMap>,
-        auth: bool,
-    ) -> Result<(reqwest::StatusCode, String)> {
-        self.send_request_full(method, path, body, headers, auth)
-            .await
-            .map(|(status, body, _)| (status, body))
     }
 
     async fn send_request_full(

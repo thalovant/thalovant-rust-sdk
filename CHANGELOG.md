@@ -1,8 +1,24 @@
 # Changelog
 
-## 0.19.6 — Unreleased
+## 0.19.11
+
+- **The default port is 5679, not 443,** when an identity names none, as in the other seven SDKs. `hub_http_port` (and the `THALOVANT_HUB_HTTP_PORT` variable) are read as spellings of `default_port`. An identity written by sign-in names `default_port: 443` itself, so real hubs are unaffected; only a hand-written identity with a host and no port changes (`DEFAULT_PORT` in `src/identity.rs`). Reported by Akrem Ziani (@akremziani).
+
+## 0.19.10
+
+- **Redaction of `https:user:pw@host`.** A special scheme (`http`, `https`, `ws`, `wss`, `ftp`, `file`) needs no slash for a URL reader, so the password stayed in redacted output and in the identity's printed form. It is now removed, in any letter case; other schemes still need a slash. Follows thalovant-python-sdk #128.
+
+## 0.19.9 — Unreleased
+
+Acknowledges the newest Python reference, digest `1c4d9d53a07d` (thalovant-python-sdk #124 and #126 on top of 0.14.2).
+
+- **Redaction cuts `user:password@` from the raw authority** (`redact_endpoint_credentials` in `src/protocols.rs`, which `strip_url_userinfo` in `src/redact.rs` now uses for every string). A value `Url::parse` refuses (a port that is no number, an empty host, a broken IPv6 literal), a scheme-less `//user:pw@host`, leading whitespace, one slash or backslashes after the scheme, and a tab inside the scheme lose their credentials too. The host and the rest stay as written; a trailing `/` is no longer dropped. A backslash ends the authority only for a special scheme (`http`, `https`, `ws`, `wss`, `ftp`, `file`, or none written), so `mqtt://user:pw\@host` is cut too. The copy without tabs and newlines only locates the credentials: the cut is made in the original text, so a newline in the path stays.
+
+## 0.19.6 — 2026-12-14
 
 Ports thalovant-python-sdk 0.14.2 (reference digest `98ab2609ccfd`; its `docs/0.14.2-porting.md` is the brief). Everything is additive.
+
+- **`retry_after()` keeps the `Retry-After` header on the sign-in paths too**: the device-login token poll, the browser sign-in configuration and the code exchange (never retried), and through the scrub that takes the code and verifier out of a refused exchange. A 429 with a JSON body that names no wait read `None` there before. Found by CodeRabbit on PR 104.
 
 - **An intercom error keeps no `input` or `ctx` member.** Every `ControlPlane` intercom method (`announce`, the settings, speakers and announcement calls, `cancel_announcement`) drops every `input` and `ctx` member of the API's error body, at any depth, before the error and its display line are made; a failed `announce` wait's source is cleaned the same way. The API already leaves them out of an intercom 422; this holds if its error handler ever echoes the request (security review L5). Other routes keep the whole body in `api_problem()`.
 - **`ThalovantError::retry_after() -> Option<Duration>`**: how long the API asked the caller to wait, from the problem's `retry_after_seconds` (top, or inside an object `detail`), else the response's `Retry-After` header, else `RateLimit-Reset`. Chat app limits (`bridge_rate_limited`, `bridge_network_rate_limited`) name the wait only in `Retry-After`, which no accessor exposed before. A 429 whose body is not a JSON object has no problem to carry the header, so it reads `None` there. `wait_for_admission` already rode out a 429 for that wait and still does.
