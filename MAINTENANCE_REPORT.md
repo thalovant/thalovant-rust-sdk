@@ -1,4 +1,4 @@
-## 2026-12-17: records Python reference f6b116c53a12
+## 2026-12-17: records Python reference 3518b4993cd9
 
 Changed: `contracts/sdk-parity.json` only. In the Python SDK a connection attempt no longer holds the session's lock, so a redial that hangs blocks neither later questions nor `close()` (thalovant-python-sdk #131). Read, not reproduced: `warm`, `connect` and `run` hold the `held` mutex across `ensure`, and `call_within` and `close` lock it with no bound (`src/session.rs`). No code change in this entry; it is listed for a follow-up.
 
