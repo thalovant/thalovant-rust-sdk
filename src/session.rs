@@ -1,4 +1,5 @@
 //! Managed hub connections with explicit host scheduling and no ambiguous replay.
+use crate::question::{worth_waiting_for, QuestionWait};
 use crate::transport::TransportConnectionPhase;
 use crate::{AskOptions, Client, Context, Data, Event, Identity, Reply, Result, ThalovantError};
 use futures_util::future::BoxFuture;
@@ -301,6 +302,9 @@ struct Inner {
     closed: AtomicBool,
     warming: AtomicBool,
     has_client: AtomicBool,
+    /// The session has held a client since a question last waited a whole
+    /// window for one in vain.
+    link_proven: AtomicBool,
     handlers: StateMutex<Handlers>,
     link: StateMutex<Link>,
     /// Wakes [`HubSession::run`] for [`HubSession::close`].
@@ -395,6 +399,7 @@ impl HubSession {
                 closed: AtomicBool::new(false),
                 warming: AtomicBool::new(false),
                 has_client: AtomicBool::new(false),
+                link_proven: AtomicBool::new(false),
                 handlers: StateMutex::new(Handlers::default()),
                 link: StateMutex::new(Link {
                     settle: DEFAULT_SETTLE_WINDOW,
@@ -643,6 +648,7 @@ impl HubSession {
             }
         }));
         held.client = Some(client.clone());
+        self.inner.link_proven.store(true, Ordering::Release);
         {
             let mut retry = self.inner.retry.lock().unwrap();
             retry.at = None;
@@ -694,7 +700,62 @@ impl HubSession {
         }
         Ok(())
     }
+    /// `ensure` for an ask: when the session has had a link and cannot dial
+    /// one now, keep trying for the question's window. The retry ladder counts
+    /// the whole wait as the one failure it began with.
+    async fn ensure_for_question(&self, held: &mut Held, deadline: Instant) -> Result<Client> {
+        let proven = self.inner.link_proven.load(Ordering::Acquire);
+        let error = match self.ensure(held).await {
+            Ok(client) => return Ok(client),
+            Err(error) => error,
+        };
+        let closed = || self.inner.closed.load(Ordering::Acquire);
+        if !proven || closed() || !worth_waiting_for(&error) {
+            return Err(error);
+        }
+        let ladder = {
+            let retry = self.inner.retry.lock().unwrap();
+            (retry.at, retry.wait)
+        };
+        let mut wait = QuestionWait::new(deadline.into());
+        let mut last = error;
+        let outcome = loop {
+            match wait.pause(closed).await {
+                Err(()) => break Err(last),
+                Ok(false) => {
+                    if wait.whole {
+                        self.inner.link_proven.store(false, Ordering::Release);
+                    }
+                    break Err(last);
+                }
+                Ok(true) => {}
+            }
+            match tokio::time::timeout_at(wait.send_by, self.ensure(held)).await {
+                Ok(Ok(client)) => break Ok(client),
+                Ok(Err(error)) if !worth_waiting_for(&error) => break Err(error),
+                Ok(Err(error)) if !wait.expired() => last = error,
+                _ => {}
+            }
+        };
+        if outcome.is_err() {
+            let mut retry = self.inner.retry.lock().unwrap();
+            (retry.at, retry.wait) = ladder;
+        }
+        outcome
+    }
     async fn call<T, F, Fut>(&self, operation: F) -> Result<T>
+    where
+        F: FnOnce(Client) -> Fut,
+        Fut: Future<Output = Result<T>>,
+    {
+        self.call_within(None, operation).await
+    }
+    /// `question_deadline` is set for an ask, which may wait for its link.
+    async fn call_within<T, F, Fut>(
+        &self,
+        question_deadline: Option<Instant>,
+        operation: F,
+    ) -> Result<T>
     where
         F: FnOnce(Client) -> Fut,
         Fut: Future<Output = Result<T>>,
@@ -705,7 +766,10 @@ impl HubSession {
                 self.drop_client(&mut held).await?
             }
         }
-        let client = self.ensure(&mut held).await?;
+        let client = match question_deadline {
+            Some(deadline) => self.ensure_for_question(&mut held, deadline).await?,
+            None => self.ensure(&mut held).await?,
+        };
         let result = operation(client).await;
         // A refusal, or a request handled with nothing to say: either one is
         // the hub answering, which proves a live, authenticated session.
@@ -728,8 +792,17 @@ impl HubSession {
     /// the hub answered. Any other failure drops it, and the next call builds
     /// another.
     pub async fn ask(&self, text: &str, options: AskOptions) -> Result<Reply> {
-        self.call(|client| async move { client.ask_with_options(text, options).await })
-            .await
+        let timeout = options.request.timeout.unwrap_or(Duration::from_secs(12));
+        let deadline = Instant::now().checked_add(timeout);
+        self.call_within(deadline, |client| async move {
+            let mut options = options;
+            // Time spent getting the link back is the question's own time.
+            if let Some(deadline) = deadline {
+                options.request.timeout = Some(deadline.saturating_duration_since(Instant::now()));
+            }
+            client.ask_with_options(text, options).await
+        })
+        .await
     }
     pub async fn emit(&self, event_type: &str, data: Data, context: Context) -> Result<()> {
         self.call(|client| async move { client.emit(event_type, data, context).await })

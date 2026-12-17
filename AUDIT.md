@@ -1,5 +1,9 @@
 # Audit
 
+## 2026-12-17 - Fixed: a question was lost to a short disconnect; open: one written to a dying link
+
+A question asked while the link was down, or whose link died before its first byte, failed at once (`Client::ask_with_options()` (`src/client.rs`, `src/question.rs`); `src/transport_noise_tests.rs`). Fixed by a bounded wait. Still open by design: a question written to a connection that is already dead but not yet known to be, or cut mid-answer, fails and is not resent, because nothing says whether the hub ran it.
+
 ## 2026-12-15: fixed, default port 443 differed from every other SDK
 
 A hand-written identity with a host and no port got 443 here and 5679 elsewhere, and `hub_http_port` was ignored. `DEFAULT_PORT` (`src/identity.rs`) is now 5679 and the alias is read. Behaviour change for such identities; sign-in identities name their port.
