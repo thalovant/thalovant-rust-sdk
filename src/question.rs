@@ -13,6 +13,10 @@ use crate::errors::ThalovantError;
 /// caller's own deadline shortens it.
 pub(crate) const WINDOW: Duration = Duration::from_secs(6);
 
+/// How long before the window ends the last attempt is made, so a link back
+/// late in the window is still used.
+const LAST_LOOK: Duration = Duration::from_millis(250);
+
 /// The waits between two attempts; the last one repeats.
 const PAUSES: [Duration; 5] = [
     Duration::from_millis(250),
@@ -68,11 +72,16 @@ impl QuestionWait {
     /// Wait before the next attempt. `Ok(false)` when the window has no room
     /// for another one, `Err(())` when `stopped` says to give up.
     pub(crate) async fn pause(&mut self, stopped: impl Fn() -> bool) -> Result<bool, ()> {
-        let resume = Instant::now() + PAUSES[self.step.min(PAUSES.len() - 1)];
-        self.step += 1;
-        if resume >= self.send_by {
+        let now = Instant::now();
+        let latest = self
+            .send_by
+            .saturating_duration_since(now)
+            .saturating_sub(LAST_LOOK);
+        if latest <= Duration::from_millis(10) {
             return Ok(false);
         }
+        let resume = now + PAUSES[self.step.min(PAUSES.len() - 1)].min(latest);
+        self.step += 1;
         loop {
             if stopped() {
                 return Err(());

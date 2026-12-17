@@ -382,7 +382,14 @@ impl Client {
             }
             let budget = wait.send_by.saturating_duration_since(Instant::now());
             match timeout_at(wait.send_by, self.connect_with_timeout(budget)).await {
-                Ok(Ok(())) => return Ok(()),
+                Ok(Ok(())) => {
+                    if stopped() {
+                        // close() ran while this attempt was connecting.
+                        let _ = self.transport.disconnect().await;
+                        return Err(last);
+                    }
+                    return Ok(());
+                }
                 Ok(Err(error)) if !worth_waiting_for(&error) => return Err(error),
                 Ok(Err(error)) if !wait.expired() => last = error,
                 _ => {}

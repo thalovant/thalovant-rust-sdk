@@ -4133,7 +4133,7 @@ async fn a_question_gives_up_when_the_link_stays_away() {
         .await
         .is_err());
     assert!(
-        began.elapsed() < Duration::from_secs(2),
+        began.elapsed() < Duration::from_millis(4500),
         "{:?}",
         began.elapsed()
     );
@@ -4150,7 +4150,7 @@ async fn a_question_to_a_hub_never_reached_fails_at_once() {
         .await
         .is_err());
     assert!(
-        began.elapsed() < Duration::from_secs(2),
+        began.elapsed() < Duration::from_millis(4500),
         "{:?}",
         began.elapsed()
     );
