@@ -22,6 +22,7 @@ pub mod native_auth;
 pub mod noise;
 pub mod noise_store;
 pub mod protocols;
+mod question;
 mod redact;
 mod refusal;
 pub mod rich;

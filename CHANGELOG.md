@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.19.12 — Unreleased
+
+- **A question waits for a connection that dropped.** When the link was up and went down, `Client::ask_with_options()` (`src/client.rs`, `src/question.rs`) waits for it to come back (at most 6 seconds, never past the caller's own timeout) and then sends the question, instead of failing it at once. The same when the link dies before the first byte of the question is written. A question of which any part may have reached the hub is never sent again, so a command cannot run twice. A hub that was never reached, a refused key and a changed hub key still fail at once. Same rule as the Python SDK (thalovant-python-sdk #130) and the Thalovant Mini. Tests: `src/transport_noise_tests.rs`.
+
 ## 0.19.11
 
 - **The default port is 5679, not 443,** when an identity names none, as in the other seven SDKs. `hub_http_port` (and the `THALOVANT_HUB_HTTP_PORT` variable) are read as spellings of `default_port`. An identity written by sign-in names `default_port: 443` itself, so real hubs are unaffected; only a hand-written identity with a host and no port changes (`DEFAULT_PORT` in `src/identity.rs`). Reported by Akrem Ziani (@akremziani).

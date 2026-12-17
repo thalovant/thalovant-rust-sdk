@@ -3860,3 +3860,383 @@ async fn an_ask_handled_with_nothing_to_say_keeps_the_hub_session_link() {
     session.close().await.unwrap();
     server.await.unwrap();
 }
+
+// -- a question asked while the link is gone for a moment ---------------------
+
+/// A hub that can go away and come back on the same address with the same key.
+/// It answers every question with one sentence, or with a dropped socket.
+struct DroppingHub {
+    address: std::net::SocketAddr,
+    responder: Arc<std::sync::Mutex<Responder>>,
+    questions: Arc<std::sync::atomic::AtomicUsize>,
+    silent: Arc<AtomicBool>,
+    serving: Option<tokio::task::JoinHandle<()>>,
+}
+
+impl DroppingHub {
+    async fn start() -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut responder = Responder::new();
+        responder.echoes = false;
+        let mut hub = Self {
+            address: listener.local_addr().unwrap(),
+            responder: Arc::new(std::sync::Mutex::new(responder)),
+            questions: Default::default(),
+            silent: Default::default(),
+            serving: None,
+        };
+        hub.serve(listener);
+        hub
+    }
+
+    fn serve(&mut self, listener: TcpListener) {
+        let (responder, questions, silent) = (
+            self.responder.clone(),
+            self.questions.clone(),
+            self.silent.clone(),
+        );
+        self.serving = Some(tokio::spawn(async move {
+            // Dropped with this task, and every open socket with it.
+            let mut sockets = tokio::task::JoinSet::new();
+            while let Ok((stream, _)) = listener.accept().await {
+                sockets.spawn(serve_questions(
+                    stream,
+                    responder.clone(),
+                    questions.clone(),
+                    silent.clone(),
+                ));
+            }
+        }));
+    }
+
+    async fn go_away(&mut self) {
+        if let Some(serving) = self.serving.take() {
+            serving.abort();
+            let _ = serving.await;
+        }
+    }
+
+    async fn come_back(&mut self) {
+        let listener = TcpListener::bind(self.address).await.unwrap();
+        self.serve(listener);
+    }
+
+    fn heard(&self) -> usize {
+        self.questions.load(Ordering::SeqCst)
+    }
+
+    fn identity(&self) -> Identity {
+        wss_identity(&format!("ws://{}", self.address))
+    }
+}
+
+impl Drop for DroppingHub {
+    fn drop(&mut self) {
+        if let Some(serving) = self.serving.take() {
+            serving.abort();
+        }
+    }
+}
+
+async fn serve_questions(
+    stream: TcpStream,
+    responder: Arc<std::sync::Mutex<Responder>>,
+    questions: Arc<std::sync::atomic::AtomicUsize>,
+    silent: Arc<AtomicBool>,
+) {
+    let Ok(mut socket) = tokio_tungstenite::accept_async(stream).await else {
+        return;
+    };
+    let hello = responder.lock().unwrap().reset();
+    for write in hello {
+        let text = String::from_utf8(write.payload).unwrap();
+        if socket.send(WebSocketMessage::Text(text)).await.is_err() {
+            return;
+        }
+    }
+    while let Some(Ok(message)) = socket.next().await {
+        let (raw, binary) = match message {
+            WebSocketMessage::Text(text) => (text.into_bytes(), false),
+            WebSocketMessage::Binary(bytes) => (bytes, true),
+            WebSocketMessage::Close(_) => return,
+            _ => continue,
+        };
+        let frames = {
+            let mut responder = responder.lock().unwrap();
+            let Ok(writes) = responder.receive(&raw, binary) else {
+                return;
+            };
+            let asked: Vec<HiveMessage> = responder
+                .received
+                .drain(..)
+                .filter(|message| {
+                    message.payload.get("type") == Some(&json!("recognizer_loop:utterance"))
+                })
+                .collect();
+            let mut frames = writes;
+            for question in asked {
+                questions.fetch_add(1, Ordering::SeqCst);
+                if silent.load(Ordering::SeqCst) {
+                    return;
+                }
+                let context = question.payload["context"].clone();
+                for (kind, data) in [
+                    ("speak", json!({"utterance": "done"})),
+                    ("ovos.utterance.handled", json!({})),
+                ] {
+                    frames.push(
+                        responder.encrypt(&HiveMessage {
+                            msg_type: "bus".into(),
+                            payload: json!({"type": kind, "data": data, "context": context})
+                                .as_object()
+                                .unwrap()
+                                .clone(),
+                            ..Default::default()
+                        }),
+                    );
+                }
+            }
+            frames
+        };
+        for write in frames {
+            let frame = if write.binary {
+                WebSocketMessage::Binary(write.payload)
+            } else {
+                WebSocketMessage::Text(String::from_utf8(write.payload).unwrap())
+            };
+            if socket.send(frame).await.is_err() {
+                return;
+            }
+        }
+    }
+}
+
+fn ask_within(limit: Duration) -> crate::AskOptions {
+    crate::AskOptions {
+        request: crate::RequestOptions {
+            timeout: Some(limit),
+            ..Default::default()
+        },
+        reply_settle: Duration::from_millis(50),
+        ..Default::default()
+    }
+}
+
+async fn link_noticed_down(client: &crate::Client) {
+    for _ in 0..300 {
+        if !client.healthcheck().await.connected {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("the client never noticed the hub going away");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_question_waits_for_a_link_that_comes_back() {
+    let mut hub = DroppingHub::start().await;
+    let state = FixtureDir::new();
+    let client = connected_client(hub.identity(), state.0.clone())
+        .await
+        .unwrap();
+    hub.go_away().await;
+    link_noticed_down(&client).await;
+    let asking = {
+        let client = client.clone();
+        tokio::spawn(async move {
+            client
+                .ask_with_options("turn on the lamp", ask_within(Duration::from_secs(25)))
+                .await
+        })
+    };
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    hub.come_back().await;
+    assert_eq!(asking.await.unwrap().unwrap().text, "done");
+    assert_eq!(hub.heard(), 1);
+    client.close().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_question_is_sent_when_the_link_dies_before_its_first_byte() {
+    let hub = DroppingHub::start().await;
+    let state = FixtureDir::new();
+    let client = connected_client(hub.identity(), state.0.clone())
+        .await
+        .unwrap();
+    let RuntimeTransport::Wss(wss) = &client.transport else {
+        panic!("a WSS client")
+    };
+    // The question gets as far as waiting for the writer, then the session
+    // under it dies.
+    let writer = wss.state.writer.lock().await;
+    let asking = {
+        let client = client.clone();
+        tokio::spawn(async move {
+            client
+                .ask_with_options("turn on the lamp", ask_within(Duration::from_secs(25)))
+                .await
+        })
+    };
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    wss.state.session_valid.store(false, Ordering::Release);
+    drop(writer);
+    assert_eq!(asking.await.unwrap().unwrap().text, "done");
+    assert_eq!(hub.heard(), 1);
+    client.close().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_question_that_arrived_is_not_sent_again() {
+    let hub = DroppingHub::start().await;
+    let state = FixtureDir::new();
+    let client = connected_client(hub.identity(), state.0.clone())
+        .await
+        .unwrap();
+    hub.silent.store(true, Ordering::SeqCst);
+    assert!(client
+        .ask_with_options("set a timer", ask_within(Duration::from_secs(3)))
+        .await
+        .is_err());
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(hub.heard(), 1);
+    let _ = client.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_question_gives_up_when_the_link_stays_away() {
+    let mut hub = DroppingHub::start().await;
+    let state = FixtureDir::new();
+    let client = connected_client(hub.identity(), state.0.clone())
+        .await
+        .unwrap();
+    hub.go_away().await;
+    link_noticed_down(&client).await;
+    let began = Instant::now();
+    assert!(client
+        .ask_with_options("turn on the lamp", ask_within(Duration::from_secs(25)))
+        .await
+        .is_err());
+    let took = began.elapsed();
+    assert!(
+        took > Duration::from_secs(3) && took < Duration::from_secs(9),
+        "gave up after {took:?}, want a bounded wait of about 6 s"
+    );
+    // Nothing is queued for later.
+    hub.come_back().await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(hub.heard(), 0);
+    // A whole window ran out: the next question does not wait again.
+    hub.go_away().await;
+    let began = Instant::now();
+    assert!(client
+        .ask_with_options("again", ask_within(Duration::from_secs(25)))
+        .await
+        .is_err());
+    assert!(
+        began.elapsed() < Duration::from_millis(4500),
+        "{:?}",
+        began.elapsed()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_question_to_a_hub_never_reached_fails_at_once() {
+    let mut hub = DroppingHub::start().await;
+    hub.go_away().await;
+    let client = crate::Client::with_protocol(hub.identity(), HubProtocol::Wss).unwrap();
+    let began = Instant::now();
+    assert!(client
+        .ask_with_options("hello", ask_within(Duration::from_secs(25)))
+        .await
+        .is_err());
+    assert!(
+        began.elapsed() < Duration::from_millis(4500),
+        "{:?}",
+        began.elapsed()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_questions_wait_ends_with_the_callers_timeout() {
+    let mut hub = DroppingHub::start().await;
+    let state = FixtureDir::new();
+    let client = connected_client(hub.identity(), state.0.clone())
+        .await
+        .unwrap();
+    hub.go_away().await;
+    link_noticed_down(&client).await;
+    let began = Instant::now();
+    assert!(client
+        .ask_with_options("hello", ask_within(Duration::from_millis(1200)))
+        .await
+        .is_err());
+    assert!(
+        began.elapsed() < Duration::from_millis(2500),
+        "{:?}",
+        began.elapsed()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn close_ends_a_questions_wait() {
+    let mut hub = DroppingHub::start().await;
+    let state = FixtureDir::new();
+    let client = connected_client(hub.identity(), state.0.clone())
+        .await
+        .unwrap();
+    hub.go_away().await;
+    link_noticed_down(&client).await;
+    let closer = {
+        let client = client.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            let _ = client.close().await;
+        })
+    };
+    let began = Instant::now();
+    assert!(client
+        .ask_with_options("hello", ask_within(Duration::from_secs(25)))
+        .await
+        .is_err());
+    assert!(
+        began.elapsed() < Duration::from_millis(3500),
+        "{:?}",
+        began.elapsed()
+    );
+    closer.await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_hub_session_question_waits_for_a_link_that_comes_back() {
+    let mut hub = DroppingHub::start().await;
+    let state = FixtureDir::new();
+    let session = crate::HubSession::new(
+        {
+            let (identity, state) = (hub.identity(), state.0.clone());
+            move || connected_client(identity.clone(), state.clone())
+        },
+        crate::HubSessionPolicy::default(),
+    )
+    .unwrap()
+    .with_settle_window(Duration::ZERO);
+    let first = session
+        .ask("first", ask_within(Duration::from_secs(25)))
+        .await
+        .unwrap();
+    assert_eq!(first.text, "done");
+    hub.go_away().await;
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    let asking = {
+        let session = session.clone();
+        tokio::spawn(async move {
+            session
+                .ask("second", ask_within(Duration::from_secs(25)))
+                .await
+        })
+    };
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    hub.come_back().await;
+    assert_eq!(asking.await.unwrap().unwrap().text, "done");
+    assert_eq!(hub.heard(), 2);
+    session.close().await.unwrap();
+}

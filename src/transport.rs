@@ -126,6 +126,14 @@ struct ConnectionControl {
     untracked_sends: std::sync::Mutex<std::collections::VecDeque<std::time::Instant>>,
     gate: Mutex<()>,
     generation: std::sync::atomic::AtomicU64,
+    /// Counted up as a message is about to be written: a send that failed
+    /// with this unmoved wrote nothing (see `crate::question`).
+    writes_begun: std::sync::atomic::AtomicU64,
+    /// This client has had a ready link since it was last closed and since a
+    /// question last waited a whole window in vain.
+    link_proven: AtomicBool,
+    /// How many times the client has been closed; a change ends a question's wait.
+    closes: std::sync::atomic::AtomicU64,
     cancelled: AtomicBool,
     active_attempt: AtomicBool,
     retired: Notify,
@@ -485,6 +493,27 @@ impl RuntimeTransport {
         self.connect_with_timeout(Duration::from_secs(20)).await
     }
 
+    pub(crate) fn writes_begun(&self) -> u64 {
+        self.control().writes_begun.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn link_proven(&self) -> bool {
+        self.control().link_proven.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn set_link_proven(&self, proven: bool) {
+        self.control().link_proven.store(proven, Ordering::Release);
+    }
+
+    pub(crate) fn closes(&self) -> u64 {
+        self.control().closes.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn note_close(&self) {
+        self.control().closes.fetch_add(1, Ordering::AcqRel);
+        self.set_link_proven(false);
+    }
+
     fn control(&self) -> &ConnectionControl {
         match self {
             Self::Http(transport) => &transport.state.lifecycle,
@@ -518,6 +547,7 @@ impl RuntimeTransport {
             && health.handshake_complete
             && !control.cancelled.load(Ordering::Acquire)
         {
+            control.link_proven.store(true, Ordering::Release);
             return Ok(());
         }
         if joining {
@@ -551,6 +581,9 @@ impl RuntimeTransport {
         .await
         .unwrap_or_else(|_| Err(connection_timeout()));
         attempt.complete = result.is_ok();
+        if result.is_ok() {
+            control.link_proven.store(true, Ordering::Release);
+        }
         result
     }
 
@@ -1417,6 +1450,10 @@ impl HttpTransport {
             .ok_or_else(|| ThalovantError::Connection("HTTP transport is not connected".into()))?;
         let writes = channel.encode(&message)?;
         channel.failed = true;
+        self.state
+            .lifecycle
+            .writes_begun
+            .fetch_add(1, Ordering::AcqRel);
         for write in writes {
             self.write_frame(write).await?;
         }
@@ -2066,6 +2103,10 @@ impl WssTransport {
         };
         let writes = channel.encode(&message)?;
         channel.failed = true;
+        self.state
+            .lifecycle
+            .writes_begun
+            .fetch_add(1, Ordering::AcqRel);
         #[cfg(test)]
         let writes = self.write_first_then_pause(writer, writes).await?;
         Self::write_noise_frames(writer, writes).await?;
@@ -2550,6 +2591,10 @@ impl MqttTransport {
             .ok_or_else(|| ThalovantError::Connection("MQTT transport is not connected".into()))?;
         let writes = channel.encode(&message)?;
         channel.failed = true;
+        self.state
+            .lifecycle
+            .writes_begun
+            .fetch_add(1, Ordering::AcqRel);
         for write in writes {
             self.publish_frame(write).await?;
         }
