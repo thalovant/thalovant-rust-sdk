@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Browser sign-in now ends with a Montréal illustration and clear next steps in English and French. Success, incomplete sign-in, mismatched tabs and missing pages follow the browser theme without loading external content. The callback protocol, response headers and device login are unchanged.
+
 ## 0.19.12 — Unreleased
 
 - **A question waits for a connection that dropped.** When the link was up and went down, `Client::ask_with_options()` (`src/client.rs`, `src/question.rs`) waits for it to come back (at most 6 seconds, never past the caller's own timeout) and then sends the question, instead of failing it at once. The same when the link dies before the first byte of the question is written. A question of which any part may have reached the hub is never sent again, so a command cannot run twice. A hub that was never reached, a refused key and a changed hub key still fail at once. Same rule as the Python SDK (thalovant-python-sdk #130) and the Thalovant Mini. Tests: `src/transport_noise_tests.rs`.
