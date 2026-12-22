@@ -103,7 +103,9 @@ fn check_page(answer: &Answer, spec: &Value) {
     for (name, value) in spec["page_headers"].as_object().expect("page_headers") {
         assert_eq!(answer.headers.get(name), Some(value), "{name}");
     }
-    for loads in ["src=", "href=", "http"] {
+    for loads in [
+        "src=", "href=", "http", "<script", "<style", "<link", "<img", "onload=",
+    ] {
         assert!(!answer.body.contains(loads), "the page loads something");
     }
 }
@@ -435,20 +437,40 @@ fn a_callback_never_prints_its_code() {
 
 #[test]
 fn every_answer_is_a_whole_http_answer() {
-    for (status, reason) in [(200, "OK"), (400, "Bad Request"), (404, "Not Found")] {
-        let raw = String::from_utf8(response_bytes(status, "x", false)).expect("ASCII");
+    for (status, reason, page, summary) in [
+        (200, "OK", Outcome::SignedIn, SIGNED_IN_TEXT),
+        (200, "OK", Outcome::Incomplete, NOT_COMPLETED_TEXT),
+        (400, "Bad Request", Outcome::WrongState, WRONG_STATE_TEXT),
+        (404, "Not Found", Outcome::NotFound, NOT_FOUND_TEXT),
+    ] {
+        let raw = String::from_utf8(response_bytes(
+            status,
+            &page.render(Language::English),
+            false,
+        ))
+        .expect("UTF-8");
         let (head, body) = raw.split_once("\r\n\r\n").expect("a head");
         assert!(head.starts_with(&format!("HTTP/1.1 {status} {reason}\r\n")));
         assert!(head.contains(&format!("Content-Length: {}", body.len())));
         assert!(head.ends_with("Connection: close"));
-        assert!(body.contains("<p>x</p>"));
+        assert!(body.contains(summary));
     }
 }
 
 #[test]
 fn a_head_answer_has_the_headers_and_no_body() {
-    let whole = String::from_utf8(response_bytes(404, "x", false)).expect("ASCII");
-    let head = String::from_utf8(response_bytes(404, "x", true)).expect("ASCII");
+    let whole = String::from_utf8(response_bytes(
+        404,
+        &Outcome::NotFound.render(Language::English),
+        false,
+    ))
+    .expect("UTF-8");
+    let head = String::from_utf8(response_bytes(
+        404,
+        &Outcome::NotFound.render(Language::English),
+        true,
+    ))
+    .expect("UTF-8");
     let (whole_head, body) = whole.split_once("\r\n\r\n").expect("a head");
     // The same head, Content-Length included: what the page would have been.
     assert_eq!(head, format!("{whole_head}\r\n\r\n"));
@@ -635,4 +657,69 @@ async fn an_oversized_head_request_gets_its_400_without_a_body() {
     assert!(answer.body.is_empty(), "a HEAD answer carries no body");
     assert!(answer.headers.contains_key("Content-Length"));
     listener.close().await;
+}
+
+#[test]
+fn the_tab_uses_only_supported_browser_languages() {
+    use Language::*;
+    for (header, expected) in [
+        ("fr-CA,fr;q=0.9,en;q=0.8", French),
+        ("en-US;q=0.3, FR-fr;q=0.7", French),
+        ("de, en-CA,fr", English),
+        ("fr;q=0,en", English),
+        ("fr;q=invalid", English),
+        ("", English),
+    ] {
+        let head = format!("GET /callback?lang=fr HTTP/1.1\r\naCcEpT-LaNgUaGe: {header}\r\n\r\nAccept-Language: fr\r\n");
+        assert_eq!(Language::from_head(head.as_bytes()), expected);
+    }
+}
+
+#[tokio::test]
+async fn localized_tabs_keep_the_browser_contract_and_do_not_echo_requests() {
+    let spec = browser_vectors();
+    for success in [true, false] {
+        let mut listener = LoopbackListener::bind(STATE.to_string()).await.unwrap();
+        let port = listener.port();
+        let tabs = tokio::spawn(async move {
+            let mut answers = Vec::new();
+            for target in [
+                "/missing".into(),
+                "/callback?state=other".into(),
+                format!("/callback?code=synthetic-only&state={STATE}"),
+            ] {
+                let request = format!(
+                    "GET {target} HTTP/1.1\r\nAccept-Language: fr-CA, private-marker;q=0.1\r\n\r\n"
+                );
+                answers.push(send(port, request.into_bytes()).await);
+            }
+            answers
+        });
+        listener
+            .wait(Duration::from_secs(5))
+            .await
+            .expect("accepted");
+        listener.finish(success);
+        let answers = tabs.await.unwrap();
+        let result = if success {
+            "Connexion réussie."
+        } else {
+            "Connexion inachevée."
+        };
+        for (tab, (status, message)) in answers.iter().zip([
+            (404, "Page introuvable."),
+            (400, "Mauvais onglet."),
+            (200, result),
+        ]) {
+            check_page(tab, &spec);
+            assert_eq!(tab.status, status);
+            assert_eq!(tab.headers["Content-Length"], tab.body.len().to_string());
+            assert!(tab.body.contains("<html lang=\"fr\">"));
+            assert!(tab.body.contains(message));
+            for secret in [STATE, "synthetic-only", "private-marker"] {
+                assert!(!tab.body.contains(secret));
+            }
+        }
+        listener.close().await;
+    }
 }

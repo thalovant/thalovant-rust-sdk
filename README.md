@@ -102,6 +102,11 @@ nothing to the sender. That is all it promises: a forwarded callback port
 (`ssh -L`, a port-forwarding tool) or another user of the same computer can
 still complete a sign-in.
 
+The final tab shows the result in English or French, based on the browser’s
+language preferences. It works offline after the exchange, with no script,
+tracking or external assets. Close that tab and return to the app. Keep the
+address private, since it can contain a one-time sign-in code.
+
 On a machine that cannot show a browser, it prints a code to enter at
 `thalovant.com/activate` from any browser instead (device login): over SSH
 (`SSH_CONNECTION` or `SSH_TTY` set to a non-empty value), in CI (`CI`, any

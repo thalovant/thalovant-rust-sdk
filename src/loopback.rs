@@ -192,21 +192,14 @@ pub(crate) fn classify_request(method: &str, target: &str, state: &str) -> (u16,
     (200, Some(callback))
 }
 
-/// A page that loads nothing: no script, no style sheet, no image, no link.
-fn page(text: &str) -> String {
-    format!(
-        "<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\">\
-         <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\
-         <title>Thalovant</title></head><body><p>{text}</p></body></html>\n"
-    )
-}
+mod page;
+use page::{Language, Outcome};
 
 /// A whole HTTP/1.1 answer: the status, [`PAGE_HEADERS`], and a small page.
 ///
 /// The answer to a `HEAD` (`head_only`) carries no body (RFC 9110 section
 /// 9.3.2); its `Content-Length` is the length the page would have had.
-pub(crate) fn response_bytes(status: u16, text: &str, head_only: bool) -> Vec<u8> {
-    let body = page(text);
+fn response_bytes(status: u16, body: &str, head_only: bool) -> Vec<u8> {
     let reason = match status {
         200 => "OK",
         404 => "Not Found",
@@ -221,7 +214,7 @@ pub(crate) fn response_bytes(status: u16, text: &str, head_only: bool) -> Vec<u8
         body.len()
     ));
     if !head_only {
-        answer.push_str(&body);
+        answer.push_str(body);
     }
     answer.into_bytes()
 }
@@ -303,25 +296,38 @@ async fn serve(mut stream: TcpStream, shared: Arc<Shared>) {
     let head = match tokio::time::timeout(REQUEST_READ_TIMEOUT, read_head(&mut stream)).await {
         Ok(Ok(Head::Complete(head))) => head,
         Ok(Ok(Head::TooLarge { head_only })) => {
-            answer(&mut stream, 400, WRONG_STATE_TEXT, head_only).await;
+            answer(
+                &mut stream,
+                400,
+                &Outcome::WrongState.render(Language::English),
+                head_only,
+            )
+            .await;
             return;
         }
         // Closed, broken or too slow: that connection's alone.
         _ => return,
     };
+    let language = Language::from_head(&head);
     let Some((method, target)) = request_line(&head) else {
-        answer(&mut stream, 400, WRONG_STATE_TEXT, false).await;
+        answer(
+            &mut stream,
+            400,
+            &Outcome::WrongState.render(language),
+            false,
+        )
+        .await;
         return;
     };
     let head_only = method == "HEAD";
     let (status, callback) = classify_request(&method, &target, &shared.state);
     let Some(callback) = callback else {
-        let text = if status == 404 {
-            NOT_FOUND_TEXT
+        let outcome = if status == 404 {
+            Outcome::NotFound
         } else {
-            WRONG_STATE_TEXT
+            Outcome::WrongState
         };
-        answer(&mut stream, status, text, head_only).await;
+        answer(&mut stream, status, &outcome.render(language), head_only).await;
         return;
     };
     // Taken and sent under the lock close() checks under: close() either
@@ -337,7 +343,13 @@ async fn serve(mut stream: TcpStream, shared: Arc<Shared>) {
     let Some(sent) = claimed else {
         // A second answer with the right state, after the first was
         // accepted, is not this sign-in's any more either.
-        answer(&mut stream, 400, WRONG_STATE_TEXT, false).await;
+        answer(
+            &mut stream,
+            400,
+            &Outcome::WrongState.render(language),
+            false,
+        )
+        .await;
         return;
     };
     let signed_in = if sent {
@@ -356,12 +368,12 @@ async fn serve(mut stream: TcpStream, shared: Arc<Shared>) {
         // Nobody waits any more: the sign-in ended before this tab came back.
         false
     };
-    let text = if signed_in {
-        SIGNED_IN_TEXT
+    let outcome = if signed_in {
+        Outcome::SignedIn
     } else {
-        NOT_COMPLETED_TEXT
+        Outcome::Incomplete
     };
-    reply(&mut stream, 200, text, false).await;
+    reply(&mut stream, 200, &outcome.render(language), false).await;
     let done = shared
         .answered
         .lock()

@@ -1,8 +1,12 @@
 # Changelog
 
-## 0.19.13
+## 0.19.14
 
 - **`ControlPlane::browser_login_as(options, client_id)`** signs in through the browser as a registered app, as `begin_device_login_as` does for a device login: the app id goes in the authorization URL and the code exchange in place of the configuration's `sdk_client_id`, so the consent page names that app and the token is the one it is registered for. `None` is `browser_login`. Added for the Thalovant terminal (`thalovant-terminal`, thalovant-api #631). Rust only for now; the Python reference has no such option. Test: `a_registered_app_signs_in_under_its_own_id` in `tests/browser_login.rs`.
+
+## 0.19.13
+
+- Browser sign-in now ends with a Montréal illustration and clear next steps in English and French. Success, incomplete sign-in, mismatched tabs and missing pages follow the browser theme without loading external content. The callback protocol, response headers and device login are unchanged.
 
 ## 0.19.12 — Unreleased
 
