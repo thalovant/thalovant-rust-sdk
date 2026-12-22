@@ -1,3 +1,11 @@
+## 2026-12-21: browser sign-in as a registered app
+
+Changed: `ControlPlane::browser_login_as` in `src/control/browser_login.rs` (`browser_login` now calls it with `None`); test `a_registered_app_signs_in_under_its_own_id` in `tests/browser_login.rs`; the browser-login evidence digests and description in `contracts/sdk-parity.json`; CHANGELOG, README, QUICK_FACTS. Why: the Thalovant terminal signs in as its own app (`thalovant-terminal`, connect-only, 15 minutes; thalovant-api #631) so the approval page names it and its token cannot do more than make a connection; `browser_login` always used `sdk_client_id`. Additive: no existing signature changed.
+
+Verification: `cargo test` and `cargo clippy --all-targets -D warnings` (results in the PR); `check-sdk-parity.py --workspace <python + rust> --consumer thalovant-rust-sdk`: verified.
+
+Transparency Report: AI model Claude Opus 5.5 (Claude Code). Actions: wrote the method, its test, the contract refresh and these notes. Oversight: task set by the owner ("switch thalo to the new sign-in apps"); CI; no line-by-line human review.
+
 ## 2026-12-17: records Python reference 3518b4993cd9
 
 Changed: `contracts/sdk-parity.json` only. In the Python SDK a connection attempt no longer holds the session's lock, so a redial that hangs blocks neither later questions nor `close()` (thalovant-python-sdk #131). Read, not reproduced: `warm`, `connect` and `run` hold the `held` mutex across `ensure`, and `call_within` and `close` lock it with no bound (`src/session.rs`). No code change in this entry; it is listed for a follow-up.

@@ -999,6 +999,18 @@ async fn started(
     Option<String>,
     tokio::task::JoinHandle<(ControlPlane, thalovant::Result<Value>)>,
 ) {
+    started_as(api, options, None).await
+}
+
+/// [`started`], signing in as the registered app `client_id`.
+async fn started_as(
+    api: &ScriptedApi,
+    options: BrowserLoginOptions,
+    client_id: Option<&'static str>,
+) -> (
+    Option<String>,
+    tokio::task::JoinHandle<(ControlPlane, thalovant::Result<Value>)>,
+) {
     let (hand_over, mut opened) = mpsc::unbounded_channel();
     let options = BrowserLoginOptions {
         prompt: Some(Box::new(move |url: &str| {
@@ -1009,7 +1021,7 @@ async fn started(
     };
     let mut control = ControlPlane::new(api.url.clone(), None);
     let task = tokio::spawn(async move {
-        let outcome = control.browser_login(options).await;
+        let outcome = control.browser_login_as(options, client_id).await;
         (control, outcome)
     });
     let url = tokio::time::timeout(Duration::from_secs(10), opened.recv())
@@ -1082,6 +1094,45 @@ async fn a_connection_that_sends_nothing_does_not_hold_the_sign_in() {
     assert_eq!(control.token_id(), Some("t-1"));
     drop(idle);
     api.finish("idle");
+}
+
+#[tokio::test]
+async fn a_registered_app_signs_in_under_its_own_id() {
+    let spec = vectors();
+    let token = r#"{"access_token":"tvpat_synthetic_browser_token_do_not_log","token_type":"bearer","scopes":["hubs:read"],"token_id":"t-2"}"#;
+    let api = ScriptedApi::start(&json!([
+        exchange("GET", "/v1/auth/native/config", 200, CONFIG),
+        exchange("POST", "/v1/auth/native/token", 200, token),
+    ]))
+    .await;
+    let (url, task) = started_as(
+        &api,
+        BrowserLoginOptions::default(),
+        Some("thalovant-terminal"),
+    )
+    .await;
+    let signing = Signing::read(&url.expect("a URL"));
+    let client_ids: Vec<&str> = signing
+        .pairs
+        .iter()
+        .filter(|(key, _)| key == "client_id")
+        .map(|(_, value)| value.as_str())
+        .collect();
+    assert_eq!(client_ids, ["thalovant-terminal"], "the page names the app");
+    api.script.lock().unwrap().signing = Some(signing.clone());
+    let tab = browse(
+        signing.port,
+        "GET",
+        &format!("/callback?code=c&state={}", signing.state),
+    )
+    .await;
+    assert_eq!((tab.status, tab.page(&spec)), (200, json!("signed_in")));
+    let (control, outcome) = task.await.expect("the sign-in task");
+    assert!(outcome.is_ok());
+    assert_eq!(control.token_id(), Some("t-2"));
+    let sent = api.exchange().expect("the exchange was sent");
+    assert_eq!(sent["client_id"], json!("thalovant-terminal"));
+    api.finish("registered app");
 }
 
 #[tokio::test]
