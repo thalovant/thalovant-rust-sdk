@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.19.13
+
+- **`ControlPlane::browser_login_as(options, client_id)`** signs in through the browser as a registered app, as `begin_device_login_as` does for a device login: the app id goes in the authorization URL and the code exchange in place of the configuration's `sdk_client_id`, so the consent page names that app and the token is the one it is registered for. `None` is `browser_login`. Added for the Thalovant terminal (`thalovant-terminal`, thalovant-api #631). Rust only for now; the Python reference has no such option. Test: `a_registered_app_signs_in_under_its_own_id` in `tests/browser_login.rs`.
+
 ## 0.19.12 — Unreleased
 
 - **A question waits for a connection that dropped.** When the link was up and went down, `Client::ask_with_options()` (`src/client.rs`, `src/question.rs`) waits for it to come back (at most 6 seconds, never past the caller's own timeout) and then sends the question, instead of failing it at once. The same when the link dies before the first byte of the question is written. A question of which any part may have reached the hub is never sent again, so a command cannot run twice. A hub that was never reached, a refused key and a changed hub key still fail at once. Same rule as the Python SDK (thalovant-python-sdk #130) and the Thalovant Mini. Tests: `src/transport_noise_tests.rs`.

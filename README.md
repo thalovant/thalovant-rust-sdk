@@ -120,6 +120,9 @@ options are `scopes` (none asks for the API's default, `hubs:read` and
 and `opener` (open it yourself). Both calls return the token answer and keep
 the token exactly as a device login does, so `revoke_api_token(None)` revokes
 it. Dropping the future cancels the sign-in and closes the port.
+`browser_login_as(options, Some(client_id))` signs in as a registered app
+(the consent page shows its name, the token is the app's), as
+`begin_device_login_as` does for a device login.
 
 | Outcome | Error |
 | :-- | :-- |

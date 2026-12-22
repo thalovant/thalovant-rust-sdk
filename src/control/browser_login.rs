@@ -233,10 +233,33 @@ impl ControlPlane {
     /// The code, the verifier, the state and the token never appear in an
     /// error. Dropping the future cancels the sign-in and closes the port.
     pub async fn browser_login(&mut self, options: BrowserLoginOptions) -> Result<Value> {
+        self.browser_login_as(options, None).await
+    }
+
+    /// [`ControlPlane::browser_login`], signing in as a registered app.
+    ///
+    /// `client_id` names the app, as for
+    /// [`ControlPlane::begin_device_login_as`]: it is sent both in the
+    /// authorization URL and in the code exchange in place of the
+    /// configuration's `sdk_client_id`, so the consent page shows the
+    /// platform's name for the app and the token is the one that app is
+    /// registered for (its scopes, lifetime and limits). The app must allow
+    /// loopback redirects; an id the API does not know, or one that does not
+    /// allow them, is refused when the browser opens the consent page and
+    /// again at the exchange. `None` signs in as `sdk_client_id`, exactly as
+    /// [`ControlPlane::browser_login`] does; any string is sent as given.
+    pub async fn browser_login_as(
+        &mut self,
+        options: BrowserLoginOptions,
+        client_id: Option<&str>,
+    ) -> Result<Value> {
         // Before anything is asked or opened: a code and its verifier never
         // cross the network in cleartext.
         require_secure_token_exchange(&self.api_url)?;
-        let config = self.native_sign_in_config().await?;
+        let mut config = self.native_sign_in_config().await?;
+        if let Some(client_id) = client_id {
+            config.sdk_client_id = client_id.to_string();
+        }
         self.sign_in_through_browser(&config, options).await
     }
 

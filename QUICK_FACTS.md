@@ -29,6 +29,7 @@
 | `ControlPlane` method | What it does | Returns |
 | :-- | :-- | :-- |
 | `interactive_login(InteractiveLoginOptions)` | `LoginMethod::Auto` (default): browser when `can_open_browser` and the configuration is usable, else device login; `Browser` / `Device` force one | the token answer (`Value`) |
+| `browser_login_as(BrowserLoginOptions, Option<&str>)` | `browser_login` with a registered app's `client_id` in the URL and the exchange in place of `sdk_client_id`; `None` is `browser_login` | the token answer (`Value`) |
 | `browser_login(BrowserLoginOptions)` | `GET /v1/auth/native/config`, listen on `127.0.0.1:0`, open `{authorization_endpoint}?response_type=code&client_id&redirect_uri&code_challenge&code_challenge_method=S256&state&scope&device_name`, wait for `GET /callback`, `POST {token_endpoint}` | the token answer (`Value`) |
 | `login_with_browser(DeviceLoginOptions)` | device login, unchanged | the token answer (`Value`) |
 
