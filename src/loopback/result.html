@@ -9,13 +9,13 @@
 <body marginwidth="0" marginheight="0">
 <main>
 <svg width="100%" height="max(336px, calc(100svh - 5px))" font-family="system-ui, sans-serif"
-     text-anchor="middle" role="img" aria-labelledby="outcome instructions">
+     text-anchor="middle" fill="#141d36" role="img" aria-labelledby="outcome instructions">
   <title id="outcome">{summary}</title>
   <desc id="instructions">{instructions}{hint}</desc>
   <defs>
     <radialGradient id="glow">
-      <stop stop-color="light-dark(#dfeaff,#192541)"/>
-      <stop offset="1" stop-color="light-dark(#f2f6ff,#0b0e18)" stop-opacity="0"/>
+      <stop stop-color="#7a98d7" stop-opacity=".14"/>
+      <stop offset="1" stop-color="#7a98d7" stop-opacity="0"/>
     </radialGradient>
     <linearGradient id="sky" x2="0" y2="1">
       <stop stop-color="#464772"/><stop offset=".42" stop-color="#7768a3"/>
@@ -31,7 +31,10 @@
       <path d="M1 1h4v3H1z" fill="#ffcc83"/>
     </pattern>
   </defs>
-  <rect width="100%" height="100%" fill="light-dark(#f7f9ff,#0b0e17)"/>
+  <!-- Older engines inherit the light palette when a paint value is unsupported. -->
+  <g fill="#f7f9ff">
+    <rect width="100%" height="100%" fill="light-dark(#f7f9ff,#0b0e17)"/>
+  </g>
   <ellipse cx="50%" cy="44%" rx="min(720px, 92vw)" ry="min(490px, 54vh)" fill="url(#glow)"/>
 
   <!-- Fixed shapes and system type keep the callback entirely offline. -->
@@ -107,7 +110,7 @@
     </svg>
     <svg x="50%" overflow="visible">
       <!-- SVG text positions require a list of lengths. Use nested viewports for responsive offsets. -->
-      <g transform="translate(0 -5)" aria-hidden="true">
+      <g transform="translate(0 -5)" fill="#f7f9ff" aria-hidden="true">
         <circle r="39" fill="light-dark(#f7f9ff,#0b0e17)"/>
         <circle r="32" fill="{accent}"/>
         <path d="{icon}" fill="none" stroke="#0c2435" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
