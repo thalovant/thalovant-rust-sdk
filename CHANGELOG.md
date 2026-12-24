@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.19.15 — Unreleased
+
+- `ask` normally waits 12 seconds. Only a matching recovery notice before any answer grants up to 45 additional seconds once. An explicit `RequestOptions.timeout` or cancellation still limits the call. The client never repeats the command.
+
 ## 0.19.14
 
 - **`ControlPlane::browser_login_as(options, client_id)`** signs in through the browser as a registered app, as `begin_device_login_as` does for a device login: the app id goes in the authorization URL and the code exchange in place of the configuration's `sdk_client_id`, so the consent page names that app and the token is the one it is registered for. `None` is `browser_login`. Added for the Thalovant terminal (`thalovant-terminal`, thalovant-api #631). Rust only for now; the Python reference has no such option. Test: `a_registered_app_signs_in_under_its_own_id` in `tests/browser_login.rs`.

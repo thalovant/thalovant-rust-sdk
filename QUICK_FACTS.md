@@ -112,3 +112,5 @@ cargo clippy --all-targets --all-features -- -D warnings
 cargo test --all-features -- --test-threads=2
 cargo package --allow-dirty --list
 ```
+
+**Managed hub recovery.** `ask` normally waits 12 seconds. Only a matching recovery notice before any answer grants up to 45 additional seconds once. An explicit `RequestOptions.timeout` or cancellation still limits the call. The client never repeats the command.

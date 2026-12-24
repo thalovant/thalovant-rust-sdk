@@ -795,12 +795,14 @@ impl HubSession {
         let timeout = options.request.timeout.unwrap_or(Duration::from_secs(12));
         let deadline = Instant::now().checked_add(timeout);
         self.call_within(deadline, |client| async move {
-            let mut options = options;
-            // Time spent getting the link back is the question's own time.
-            if let Some(deadline) = deadline {
-                options.request.timeout = Some(deadline.saturating_duration_since(Instant::now()));
-            }
-            client.ask_with_options(text, options).await
+            client
+                .ask_until(
+                    text,
+                    options,
+                    crate::RequestContextOptions::default(),
+                    deadline.map(Instant::into),
+                )
+                .await
         })
         .await
     }

@@ -582,8 +582,18 @@ impl Client {
     pub async fn ask_with_hints(
         &self,
         text: &str,
+        options: AskOptions,
+        hints: crate::RequestContextOptions,
+    ) -> Result<Reply> {
+        self.ask_until(text, options, hints, None).await
+    }
+
+    pub(crate) async fn ask_until(
+        &self,
+        text: &str,
         mut options: AskOptions,
         hints: crate::RequestContextOptions,
+        session_deadline: Option<Instant>,
     ) -> Result<Reply> {
         options.request.context = crate::request_context(options.request.context.as_ref(), &hints);
         let prompt = text.trim();
@@ -592,8 +602,11 @@ impl Client {
                 "ask requires non-empty text".into(),
             ));
         }
-        let deadline = Instant::now()
-            .checked_add(options.request.timeout.unwrap_or(Duration::from_secs(12)))
+        let deadline = session_deadline
+            .or_else(|| {
+                Instant::now()
+                    .checked_add(options.request.timeout.unwrap_or(Duration::from_secs(12)))
+            })
             .ok_or_else(|| ThalovantError::Runtime("ask timeout is too large".into()))?;
         let request_id = options
             .request
@@ -1003,7 +1016,7 @@ async fn collect_ask_reply(
     receiver: &mut broadcast::Receiver<Event>,
     context: &Context,
     request_id: &str,
-    deadline: Instant,
+    mut deadline: Instant,
     options: &AskOptions,
     // The end of a turn is the one place a hub states what the conversation now
     // is, and it keeps none of it for a named session.
@@ -1012,6 +1025,7 @@ async fn collect_ask_reply(
     // hub could not correlate.
     utterances_in_flight: impl Fn() -> (usize, usize, usize),
 ) -> Result<Reply> {
+    let mut can_wait = options.request.timeout.is_none();
     let mut events = Vec::new();
     let mut media_budget = crate::events::ReplyMediaBudget::default();
     let mut fragments = Vec::new();
@@ -1062,6 +1076,17 @@ async fn collect_ask_reply(
                 continue;
             }
         } else if event.request_id().as_deref() != Some(request_id) {
+            continue;
+        }
+        if event.name == "thalovant.runtime.waiting" {
+            if can_wait
+                && events.is_empty()
+                && Instant::now() < deadline
+                && event.context.get("thalovant_interim") == Some(&Value::Bool(true))
+            {
+                can_wait = false;
+                deadline += Duration::from_secs(45);
+            }
             continue;
         }
         if !media_budget.accept(&event) {
@@ -1905,6 +1930,64 @@ mod tests {
             matches!(result, Err(ThalovantError::Runtime(ref message)) if message.contains("overflow")),
             "overflow must be explicit, got {result:?}"
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn queue_notice_extends_only_one_implicit_ask() {
+        for mode in ["queued", "unmarked", "foreign", "explicit", "repeated"] {
+            let (tx, mut rx) = broadcast::channel(8);
+            let _keep = tx.clone();
+            let context = reply_context("request");
+            let mut p = reply_context(if mode == "foreign" {
+                "other"
+            } else {
+                "request"
+            });
+            p.insert("thalovant_interim".into(), json!(mode != "unmarked"));
+            for _ in 0..2 {
+                tx.send(Event::new(
+                    "thalovant.runtime.waiting",
+                    crate::events::Data::new(),
+                    p.clone(),
+                    None,
+                ))
+                .unwrap();
+            }
+            let final_context = context.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_secs(if mode == "repeated" {
+                    60
+                } else {
+                    16
+                }))
+                .await;
+                let _ = tx.send(Event::new(
+                    EVENT_SPEAK,
+                    json!({"utterance":"final"}).as_object().unwrap().clone(),
+                    final_context,
+                    None,
+                ));
+            });
+            let mut options = AskOptions::default();
+            if mode == "explicit" {
+                options.request.timeout = Some(Duration::from_secs(12));
+            }
+            let result = collect_ask_reply(
+                &mut rx,
+                &context,
+                "request",
+                Instant::now() + Duration::from_secs(12),
+                &options,
+                |_| {},
+                || (1, 0, 0),
+            )
+            .await;
+            if mode == "queued" {
+                assert_eq!(result.unwrap().text, "final");
+            } else {
+                assert!(matches!(result, Err(ThalovantError::Timeout(_))));
+            }
+        }
     }
 
     #[tokio::test(start_paused = true)]

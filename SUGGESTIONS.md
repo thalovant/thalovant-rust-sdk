@@ -77,3 +77,5 @@
 - **Problem:** a question cut after its first byte cannot be resent safely, because the hub would run a second copy (a light switched twice, two timers).
 - **Proposal:** the hub remembers the `request_id` of each utterance it dispatched for a minute and drops a repeat, and says so in its HELLO; only then may the SDKs resend a written question.
 - **Impact:** medium effort, hub and all SDKs; closes the remaining case.
+
+**Managed hub recovery.** Keep the late-answer and cancellation checks when changing request deadlines.
