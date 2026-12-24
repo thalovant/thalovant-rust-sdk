@@ -1606,6 +1606,15 @@ impl HttpTransport {
     }
 }
 
+/// The WebSocket keep-alive: a hub that has said nothing for this long is
+/// pinged, and the link is dropped when nothing has come back within half of
+/// it. The half counts from the ping, which waits for a message being written.
+/// Only whole messages count as heard. A network that goes away without a word (another Wi-Fi, a cable
+/// pulled) shows in no other way until something is sent. As in the Python
+/// SDK (`WSS_HEARTBEAT_SECONDS`).
+const WSS_HEARTBEAT: Duration = Duration::from_secs(20);
+
+type WssReader = futures_util::stream::SplitStream<WebSocketStream<MaybeTlsStream<TcpStream>>>;
 type WssWriter =
     futures_util::stream::SplitSink<WebSocketStream<MaybeTlsStream<TcpStream>>, WebSocketMessage>;
 
@@ -1631,6 +1640,8 @@ struct WssTransportState {
     writer: Mutex<Option<WssWriter>>,
     read_task: Mutex<Option<JoinHandle<()>>>,
     handshake_notify: Notify,
+    /// [`WSS_HEARTBEAT`]; tests shorten it.
+    heartbeat: std::sync::Mutex<Duration>,
 
     /// Overrides where the static key and the pin file live. `None` uses the
     /// directory holding the SDK config file.
@@ -1662,6 +1673,7 @@ impl WssTransport {
                 writer: Mutex::new(None),
                 read_task: Mutex::new(None),
                 handshake_notify: Notify::new(),
+                heartbeat: std::sync::Mutex::new(WSS_HEARTBEAT),
                 noise_state_dir: Mutex::new(None),
                 noise: Mutex::new(None),
                 #[cfg(test)]
@@ -1794,7 +1806,7 @@ impl WssTransport {
         notified.as_mut().enable();
         let transport = self.clone();
         *self.state.read_task.lock().await = Some(tokio::spawn(async move {
-            while let Some(message) = reader.next().await {
+            while let Some(message) = transport.next_heard(&mut reader).await {
                 match message {
                     Ok(WebSocketMessage::Text(payload)) => {
                         if let Err(error) = transport
@@ -1912,6 +1924,51 @@ impl WssTransport {
         }
         self.mark_connection_ready(started, opened).await;
         Ok(())
+    }
+
+    /// The socket's next message. A hub that says nothing for a heartbeat is
+    /// pinged; one that then stays silent is lost, which is the error.
+    async fn next_heard(
+        &self,
+        reader: &mut WssReader,
+    ) -> Option<std::result::Result<WebSocketMessage, tokio_tungstenite::tungstenite::Error>> {
+        let heartbeat = *self
+            .state
+            .heartbeat
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Ok(message) = timeout(heartbeat, reader.next()).await {
+            return message;
+        }
+        let grace = heartbeat / 2;
+        // On a task of its own: a message being written holds the writer, and
+        // reading must go on meanwhile. That write bounds itself, and the hub
+        // has its whole grace from the moment the ping is out.
+        let transport = self.clone();
+        let (pinged, ping) = oneshot::channel::<()>();
+        tokio::spawn(async move {
+            let Ok(mut writer) = timeout(WRITE_TIMEOUT, transport.state.writer.lock()).await else {
+                return;
+            };
+            if let Some(writer) = writer.as_mut() {
+                let _ = timeout(grace, writer.send(WebSocketMessage::Ping(Vec::new()))).await;
+            }
+            let _ = pinged.send(());
+        });
+        let silent = async {
+            let _ = ping.await;
+            tokio::time::sleep(grace).await;
+        };
+        tokio::select! {
+            biased;
+            message = reader.next() => message,
+            () = silent => Some(Err(tokio_tungstenite::tungstenite::Error::Io(
+                std::io::Error::new(
+                    std::io::ErrorKind::TimedOut,
+                    "the hub stopped answering (no reply to a ping)",
+                ),
+            ))),
+        }
     }
 
     pub async fn disconnect(&self) -> Result<()> {

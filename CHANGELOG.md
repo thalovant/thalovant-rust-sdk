@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.19.16 — Unreleased
+
+- **A WSS link that goes silent is noticed.** A hub that has said nothing for 20 seconds is pinged, and the link is dropped when nothing comes back within 10 seconds (`WSS_HEARTBEAT` in `src/transport.rs`), as in the Python SDK. Before, a network that went away without a word (another Wi-Fi, a cable pulled) left the link looking up until something was sent. `HubSession::run()` then reconnects as after any other drop.
+- **A question on a lost link fails sooner.** `HubSession::ask()` (`src/session.rs`) returns a connection error once its link has been down for about 7 seconds (longer only with a longer `empty_reply_wait`), unless its own deadline comes first, instead of waiting out its whole timeout. The question is never sent again: the hub may have heard it.
+- No public API change. Tests: `src/transport_noise_tests.rs`.
+
 ## 0.19.15 — Unreleased
 
 - `ask` normally waits 12 seconds. Only a matching recovery notice before any answer grants up to 45 additional seconds once. An explicit `RequestOptions.timeout` or cancellation still limits the call. The client never repeats the command.

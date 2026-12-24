@@ -3,6 +3,9 @@
 **What happens to a question when the connection drops?**
 If the link was up and drops, `Client::ask_with_options()` (`src/client.rs`, `src/question.rs`) waits up to 6 seconds (less if the caller's timeout is shorter) for it to come back and sends the question then. If the link goes after any part of the question was written, the call fails and the question is not sent again: it may already have run. Ask again only if running it twice is harmless.
 
+**How long until a dead connection is noticed?**
+On WSS, about 30 seconds with nothing asked (longer while a message is still being written): a hub that has said nothing for 20 seconds is pinged, and the link is dropped 10 seconds later when nothing comes back (`WSS_HEARTBEAT` in `src/transport.rs`). A closed socket is noticed at once. `HubSession::run()` then connects again; a question that was waiting fails with a connection error and is not resent.
+
 ## Is intercom a safety system, and why is there no `intercom()` method?
 It is announce-only text spoken by each speaker's own text-to-speech, and **not a certified safety system**: it does not replace smoke or CO alarms, medical alert devices or emergency services. The mesh already has an `intercom` frame, so the HTTP calls are `announce`, `get_announcement`, `list_announcements` and `*_intercom_*`. The API does not store the text (a keyed hash and the length only), and intercom does not record or store speech; while an alert sounds it only checks whether a reply is an acknowledgement.
 

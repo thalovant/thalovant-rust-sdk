@@ -4240,3 +4240,184 @@ async fn a_hub_session_question_waits_for_a_link_that_comes_back() {
     assert_eq!(hub.heard(), 2);
     session.close().await.unwrap();
 }
+
+/// A link to `endpoint` whose heartbeat is short.
+async fn quick_link(endpoint: &str, dir: &FixtureDir, heartbeat: Duration) -> WssTransport {
+    let transport = WssTransport::new(wss_identity(endpoint));
+    transport.set_noise_state_dir(Some(dir.0.clone())).await;
+    *transport.state.heartbeat.lock().unwrap() = heartbeat;
+    transport
+}
+
+/// The network under the link goes away without a word: the socket stays open
+/// and nothing answers.
+#[tokio::test]
+async fn a_hub_that_stops_answering_is_noticed_with_nothing_asked() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("ws://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(handshake_then(listener, |socket, _| async move {
+        let _open_and_never_read = socket;
+        std::future::pending::<()>().await
+    }));
+    let dir = FixtureDir::new();
+    let transport = quick_link(&endpoint, &dir, Duration::from_millis(400)).await;
+    transport.connect().await.unwrap();
+    let runtime = RuntimeTransport::Wss(transport.clone());
+    timeout(Duration::from_secs(3), runtime.stopped())
+        .await
+        .expect("a silent hub was never noticed");
+    let health = transport.healthcheck().await;
+    assert!(!health.connected && !transport.closed_refused());
+    assert!(health.last_error.unwrap().contains("stopped answering"));
+    server.abort();
+}
+
+#[tokio::test]
+async fn a_quiet_hub_that_answers_pings_is_kept() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("ws://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(handshake_then(listener, |mut socket, _| async move {
+        let mut pings = 0;
+        while let Some(Ok(message)) = socket.next().await {
+            pings += usize::from(message.is_ping());
+            if pings == 5 {
+                break;
+            }
+        }
+        // The last pong goes out with the next flush.
+        socket.flush().await.unwrap();
+        (socket, pings)
+    }));
+    let dir = FixtureDir::new();
+    let transport = quick_link(&endpoint, &dir, Duration::from_millis(500)).await;
+    transport.connect().await.unwrap();
+    let (_socket, pings) = timeout(Duration::from_secs(20), server)
+        .await
+        .expect("the hub was not pinged")
+        .unwrap();
+    assert_eq!(pings, 5);
+    assert!(transport.healthcheck().await.connected);
+}
+
+/// A question whose link dies under it fails when that is known, not at the
+/// end of its own time, and is never sent again.
+#[tokio::test]
+async fn a_question_on_a_lost_link_does_not_wait_out_its_time() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("ws://{}", listener.local_addr().unwrap());
+    let heard = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = heard.clone();
+    let server = tokio::spawn(handshake_then(listener, move |mut socket, _| async move {
+        while let Some(Ok(message)) = socket.next().await {
+            if message.is_binary() {
+                count.fetch_add(1, Ordering::SeqCst);
+                break;
+            }
+        }
+        let _open_and_never_read = socket;
+        std::future::pending::<()>().await
+    }));
+    let dir = FixtureDir::new();
+    let link = quick_link(&endpoint, &dir, Duration::from_secs(1)).await;
+    let session = crate::HubSession::new(
+        move || {
+            let link = link.clone();
+            async move {
+                let mut client =
+                    crate::Client::with_protocol(link.identity().clone(), HubProtocol::Wss)?;
+                client.transport = RuntimeTransport::Wss(link);
+                client.connect().await?;
+                Ok(client)
+            }
+        },
+        crate::HubSessionPolicy::default(),
+    )
+    .unwrap();
+    let mut options = crate::AskOptions::default();
+    options.request.timeout = Some(Duration::from_secs(60));
+    let error = timeout(
+        Duration::from_secs(30),
+        session.ask("turn on the light", options),
+    )
+    .await
+    .expect("the question waited out its own time")
+    .unwrap_err();
+    assert!(error.is_connection_error(), "{error:?}");
+    assert_eq!(heard.load(Ordering::SeqCst), 1);
+    server.abort();
+}
+
+/// A message that takes longer to write than the heartbeat and its grace
+/// holds the ping back; a link busy sending is not a silent one.
+#[tokio::test]
+async fn a_slow_send_does_not_count_as_silence() {
+    let hub = FakeHub::start().await;
+    let dir = FixtureDir::new();
+    let link = quick_link(&hub.endpoint, &dir, Duration::from_millis(600)).await;
+    link.connect().await.unwrap();
+    let client = crate::Client {
+        identity: link.identity().clone(),
+        transport: RuntimeTransport::Wss(link.clone()),
+        conversations: Default::default(),
+        conversation_sequence: Default::default(),
+    };
+    let (entered, resume) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
+    *link.state.write_pause.lock().unwrap() = Some((entered.clone(), resume.clone()));
+    let sending = tokio::spawn({
+        let client = client.clone();
+        let data = json!({"text": "news ".repeat(40_000)});
+        async move {
+            client
+                .emit("a.long.one", data.as_object().unwrap().clone(), Map::new())
+                .await
+        }
+    });
+    timeout(Duration::from_secs(10), entered.notified())
+        .await
+        .expect("the first frame went out");
+    // Well past the heartbeat and its half, with the writer held throughout.
+    sleep(Duration::from_millis(2500)).await;
+    assert!(link.healthcheck().await.connected, "dropped while sending");
+    resume.notify_one();
+    timeout(Duration::from_secs(10), sending)
+        .await
+        .unwrap()
+        .unwrap()
+        .expect("the message was finished");
+    assert_eq!(hub.attempts.load(Ordering::SeqCst), 1);
+    link.disconnect().await.unwrap();
+}
+
+/// The grace of a lost link starts again when the link came back in between,
+/// and a session a failed send spoilt is lost without anything being woken.
+#[tokio::test]
+async fn a_link_is_lost_only_after_one_whole_grace_down() {
+    let hub = FakeHub::start().await;
+    let dir = FixtureDir::new();
+    let link = quick_link(&hub.endpoint, &dir, Duration::from_secs(20)).await;
+    link.connect().await.unwrap();
+    let client = crate::Client {
+        identity: link.identity().clone(),
+        transport: RuntimeTransport::Wss(link.clone()),
+        conversations: Default::default(),
+        conversation_sequence: Default::default(),
+    };
+    let grace = Duration::from_secs(2);
+    let lost = tokio::spawn(async move { crate::session::lost(&client, grace).await });
+    let valid = |up: bool| link.state.session_valid.store(up, Ordering::Release);
+    valid(false);
+    sleep(Duration::from_millis(1200)).await;
+    valid(true);
+    sleep(Duration::from_millis(600)).await;
+    valid(false);
+    let again = std::time::Instant::now();
+    // Past the first drop's grace, not the second's.
+    sleep(Duration::from_millis(1000)).await;
+    assert!(!lost.is_finished(), "counted from the first drop");
+    timeout(Duration::from_secs(10), lost)
+        .await
+        .expect("a spoilt session was never noticed")
+        .unwrap();
+    assert!(again.elapsed() >= grace);
+    link.disconnect().await.unwrap();
+}
