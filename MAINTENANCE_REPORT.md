@@ -30,3 +30,4 @@ Verification: `cargo test` (353 lib tests and the integration suites pass), `car
 
 Transparency Report: AI model Claude Sonnet 5.5 (Claude Code). Actions: counted the defaults, changed the default and aliases, wrote the test and notes. Oversight: decision confirmed by the owner; PR review and CI.
 
+**Managed hub recovery.** Keep the deadline and correlation cases in src/client.rs alongside the shared vectors.

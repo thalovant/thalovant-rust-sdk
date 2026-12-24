@@ -760,7 +760,14 @@ impl HubSession {
         F: FnOnce(Client) -> Fut,
         Fut: Future<Output = Result<T>>,
     {
-        let mut held = self.inner.held.lock().await;
+        // A preceding question can be waiting on a recovering runtime.
+        // Include admission in the next question's own deadline.
+        let mut held = match question_deadline {
+            Some(deadline) => tokio::time::timeout_at(deadline.into(), self.inner.held.lock())
+                .await
+                .map_err(|_| ThalovantError::Timeout("waiting for hub session".into()))?,
+            None => self.inner.held.lock().await,
+        };
         if let Some(client) = &held.client {
             if !alive(client).await {
                 self.drop_client(&mut held).await?
@@ -770,7 +777,33 @@ impl HubSession {
             Some(deadline) => self.ensure_for_question(&mut held, deadline).await?,
             None => self.ensure(&mut held).await?,
         };
-        let result = operation(client).await;
+        let result = if let Some(deadline) = question_deadline {
+            let link = client.clone();
+            // A queued command belongs to the original peer. Let buffered
+            // answers win, but never wait out a grace on a lost link or
+            // resend on a fresh one. Other operations retain drain-on-close.
+            tokio::select! {
+                biased;
+                reply = operation(client) => reply,
+                _ = async {
+                    loop {
+                        let wake = self.inner.wake.notified();
+                        if self.inner.closed.load(Ordering::Acquire) {
+                            return;
+                        }
+                        wake.await;
+                    }
+                } => Err(ThalovantError::Connection("hub session is closed".into())),
+                _ = async {
+                    tokio::time::sleep_until(deadline.into()).await;
+                    while alive(&link).await {
+                        tokio::time::sleep(Duration::from_millis(250)).await;
+                    }
+                } => Err(ThalovantError::Connection("hub disconnected during recovery".into())),
+            }
+        } else {
+            operation(client).await
+        };
         // A refusal, or a request handled with nothing to say: either one is
         // the hub answering, which proves a live, authenticated session.
         if result.as_ref().is_err_and(|error| {
@@ -795,12 +828,14 @@ impl HubSession {
         let timeout = options.request.timeout.unwrap_or(Duration::from_secs(12));
         let deadline = Instant::now().checked_add(timeout);
         self.call_within(deadline, |client| async move {
-            let mut options = options;
-            // Time spent getting the link back is the question's own time.
-            if let Some(deadline) = deadline {
-                options.request.timeout = Some(deadline.saturating_duration_since(Instant::now()));
-            }
-            client.ask_with_options(text, options).await
+            client
+                .ask_until(
+                    text,
+                    options,
+                    crate::RequestContextOptions::default(),
+                    deadline.map(Instant::into),
+                )
+                .await
         })
         .await
     }
@@ -1178,6 +1213,41 @@ mod tests {
         assert!(result.is_err_and(|error| !error.is_no_reply()));
         assert!(!session.held());
         session.close().await.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn pending_ask_respects_other_callers_deadlines_and_session_close() {
+        let session =
+            HubSession::new(|| async { Ok(client()) }, HubSessionPolicy::default()).unwrap();
+        let entered = Arc::new(Notify::new());
+        let admitted = entered.clone();
+        let runner = session.clone();
+        let task = tokio::spawn(async move {
+            runner
+                .call_within(
+                    Some(Instant::now() + Duration::from_secs(12)),
+                    |_| async move {
+                        admitted.notify_one();
+                        std::future::pending::<Result<()>>().await
+                    },
+                )
+                .await
+        });
+        entered.notified().await;
+        let mut options = AskOptions::default();
+        options.request.timeout = Some(Duration::from_secs(1));
+        let limit = tokio::time::timeout(Duration::from_secs(2), session.ask("second", options))
+            .await
+            .unwrap();
+        assert!(matches!(limit, Err(ThalovantError::Timeout(_))));
+        tokio::time::timeout(Duration::from_secs(1), session.close())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(matches!(
+            task.await.unwrap(),
+            Err(ThalovantError::Connection(_))
+        ));
     }
 
     #[tokio::test]
