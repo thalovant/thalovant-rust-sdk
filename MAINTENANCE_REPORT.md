@@ -1,3 +1,11 @@
+## 2026-12-23: a silent WSS link is noticed
+
+Changed: `src/transport.rs` (`WSS_HEARTBEAT`, `WssTransport::next_heard`), `src/session.rs` (`HubSession::ask`, `lost`), three tests in `src/transport_noise_tests.rs`, the evidence hashes in `contracts/sdk-parity.json`, CHANGELOG, README, FAQ, QUICK_FACTS, AUDIT. Why: the Thalovant terminal kept showing a green line after the computer moved to another network, and the next question took its whole timeout to fail. The Python SDK already had a heartbeat of 20 seconds; this one had none.
+
+Verification: `cargo test --all-features`, `cargo clippy --all-targets --all-features -- -D warnings`, `cargo fmt --check` (results in the PR). The terminal was built on this branch and run against a real hub in a network namespace: with every packet on the line dropped without a word, a question failed after 33 s (45 s with 0.19.15) and the next one was answered at once; an idle line stayed the same socket for 40 s.
+
+Transparency Report: AI model Claude Opus 5.6 (Claude Code). Actions: implementation, tests and these notes. Oversight: task set by the owner; CI on the PR; no line-by-line human review.
+
 ## 2026-12-21: browser sign-in as a registered app
 
 Changed: `ControlPlane::browser_login_as` in `src/control/browser_login.rs` (`browser_login` now calls it with `None`); test `a_registered_app_signs_in_under_its_own_id` in `tests/browser_login.rs`; the browser-login evidence digests and description in `contracts/sdk-parity.json`; CHANGELOG, README, QUICK_FACTS. Why: the Thalovant terminal signs in as its own app (`thalovant-terminal`, connect-only, 15 minutes; thalovant-api #631) so the approval page names it and its token cannot do more than make a connection; `browser_login` always used `sdk_client_id`. Additive: no existing signature changed.

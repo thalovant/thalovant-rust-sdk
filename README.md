@@ -627,3 +627,7 @@ MIT. See [LICENSE](LICENSE).
 ## Waiting during managed hub recovery
 
 `ask` normally waits 12 seconds. Only a matching recovery notice before any answer grants up to 45 additional seconds once. An explicit `RequestOptions.timeout` or cancellation still limits the call. The client never repeats the command.
+
+## A network that goes silent
+
+On WSS, a hub that has said nothing for 20 seconds is pinged, and the connection is dropped when nothing comes back within 10 seconds. `HubSession::run()` then connects again. A question waiting on that connection fails with a connection error soon after, instead of at the end of its timeout, and is never sent again.

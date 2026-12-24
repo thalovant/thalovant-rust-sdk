@@ -1,5 +1,9 @@
 # Audit
 
+## 2026-12-23: fixed, a WSS link that went silent looked up until something was sent
+
+`WssTransport`'s read loop (`src/transport.rs`) waited on the socket with no bound, so a network that went away without closing it was noticed only when a write failed, minutes later. `next_heard` now pings after 20 s of silence and drops the link after 10 more (`a_hub_that_stops_answering_is_noticed_with_nothing_asked`, `a_quiet_hub_that_answers_pings_is_kept`), and `HubSession::ask` no longer waits out its timeout on a link that is gone (`a_question_on_a_lost_link_does_not_wait_out_its_time`). On MQTT the client's own keep-alive of 60 s does this. Open: `Client::ask` without a session still waits for its timeout.
+
 ## 2026-12-17 - Fixed: a question was lost to a short disconnect; open: one written to a dying link
 
 A question asked while the link was down, or whose link died before its first byte, failed at once (`Client::ask_with_options()` (`src/client.rs`, `src/question.rs`); `src/transport_noise_tests.rs`). Fixed by a bounded wait. Still open by design: a question written to a connection that is already dead but not yet known to be, or cut mid-answer, fails and is not resent, because nothing says whether the hub ran it.

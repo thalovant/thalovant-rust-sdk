@@ -827,15 +827,25 @@ impl HubSession {
     pub async fn ask(&self, text: &str, options: AskOptions) -> Result<Reply> {
         let timeout = options.request.timeout.unwrap_or(Duration::from_secs(12));
         let deadline = Instant::now().checked_add(timeout);
+        // Longer than the client itself may need to get its link back for a
+        // question not sent yet, or to finish an answer it has part of.
+        let grace = crate::question::WINDOW + Duration::from_secs(1) + options.reply_settle;
         self.call_within(deadline, |client| async move {
-            client
-                .ask_until(
+            let link = client.clone();
+            tokio::select! {
+                biased;
+                reply = client.ask_until(
                     text,
                     options,
                     crate::RequestContextOptions::default(),
                     deadline.map(Instant::into),
-                )
-                .await
+                ) => reply,
+                // The answer comes over the link the question went out on, or
+                // not at all. Not asked again: the hub may have heard it.
+                () = lost(&link, grace) => Err(ThalovantError::Connection(
+                    "the link to the hub was lost before it answered".into(),
+                )),
+            }
         })
         .await
     }
@@ -985,6 +995,16 @@ impl HubSession {
             retire(&registration.running);
         }
         dropped
+    }
+}
+/// Returns once `client`'s link has been down for `grace`.
+async fn lost(client: &Client, grace: Duration) {
+    loop {
+        client.transport.stopped().await;
+        tokio::time::sleep(grace).await;
+        if !alive(client).await {
+            return;
+        }
     }
 }
 /// Hold a new link to the settle window: `Ok` once it has stayed up for

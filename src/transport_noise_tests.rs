@@ -4240,3 +4240,109 @@ async fn a_hub_session_question_waits_for_a_link_that_comes_back() {
     assert_eq!(hub.heard(), 2);
     session.close().await.unwrap();
 }
+
+/// A link to `endpoint` whose heartbeat is short.
+async fn quick_link(endpoint: &str, dir: &FixtureDir, heartbeat: Duration) -> WssTransport {
+    let transport = WssTransport::new(wss_identity(endpoint));
+    transport.set_noise_state_dir(Some(dir.0.clone())).await;
+    *transport.state.heartbeat.lock().unwrap() = heartbeat;
+    transport
+}
+
+/// The network under the link goes away without a word: the socket stays open
+/// and nothing answers.
+#[tokio::test]
+async fn a_hub_that_stops_answering_is_noticed_with_nothing_asked() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("ws://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(handshake_then(listener, |socket, _| async move {
+        let _open_and_never_read = socket;
+        std::future::pending::<()>().await
+    }));
+    let dir = FixtureDir::new();
+    let transport = quick_link(&endpoint, &dir, Duration::from_millis(400)).await;
+    transport.connect().await.unwrap();
+    let runtime = RuntimeTransport::Wss(transport.clone());
+    timeout(Duration::from_secs(3), runtime.stopped())
+        .await
+        .expect("a silent hub was never noticed");
+    let health = transport.healthcheck().await;
+    assert!(!health.connected && !transport.closed_refused());
+    assert!(health.last_error.unwrap().contains("stopped answering"));
+    server.abort();
+}
+
+#[tokio::test]
+async fn a_quiet_hub_that_answers_pings_is_kept() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("ws://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(handshake_then(listener, |mut socket, _| async move {
+        let mut pings = 0;
+        while let Some(Ok(message)) = socket.next().await {
+            pings += usize::from(message.is_ping());
+            if pings == 5 {
+                break;
+            }
+        }
+        // The last pong goes out with the next flush.
+        socket.flush().await.unwrap();
+        (socket, pings)
+    }));
+    let dir = FixtureDir::new();
+    let transport = quick_link(&endpoint, &dir, Duration::from_millis(500)).await;
+    transport.connect().await.unwrap();
+    let (_socket, pings) = timeout(Duration::from_secs(20), server)
+        .await
+        .expect("the hub was not pinged")
+        .unwrap();
+    assert_eq!(pings, 5);
+    assert!(transport.healthcheck().await.connected);
+}
+
+/// A question whose link dies under it fails when that is known, not at the
+/// end of its own time, and is never sent again.
+#[tokio::test]
+async fn a_question_on_a_lost_link_does_not_wait_out_its_time() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("ws://{}", listener.local_addr().unwrap());
+    let heard = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = heard.clone();
+    let server = tokio::spawn(handshake_then(listener, move |mut socket, _| async move {
+        while let Some(Ok(message)) = socket.next().await {
+            if message.is_binary() {
+                count.fetch_add(1, Ordering::SeqCst);
+                break;
+            }
+        }
+        let _open_and_never_read = socket;
+        std::future::pending::<()>().await
+    }));
+    let dir = FixtureDir::new();
+    let link = quick_link(&endpoint, &dir, Duration::from_secs(1)).await;
+    let session = crate::HubSession::new(
+        move || {
+            let link = link.clone();
+            async move {
+                let mut client =
+                    crate::Client::with_protocol(link.identity().clone(), HubProtocol::Wss)?;
+                client.transport = RuntimeTransport::Wss(link);
+                client.connect().await?;
+                Ok(client)
+            }
+        },
+        crate::HubSessionPolicy::default(),
+    )
+    .unwrap();
+    let mut options = crate::AskOptions::default();
+    options.request.timeout = Some(Duration::from_secs(60));
+    let error = timeout(
+        Duration::from_secs(30),
+        session.ask("turn on the light", options),
+    )
+    .await
+    .expect("the question waited out its own time")
+    .unwrap_err();
+    assert!(error.is_connection_error(), "{error:?}");
+    assert_eq!(heard.load(Ordering::SeqCst), 1);
+    server.abort();
+}
