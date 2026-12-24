@@ -828,8 +828,11 @@ impl HubSession {
         let timeout = options.request.timeout.unwrap_or(Duration::from_secs(12));
         let deadline = Instant::now().checked_add(timeout);
         // Longer than the client itself may need to get its link back for a
-        // question not sent yet, or to finish an answer it has part of.
-        let grace = crate::question::WINDOW + Duration::from_secs(1) + options.reply_settle;
+        // question not sent yet, or to finish what it has part of: an answer,
+        // or a turn the hub ended with nothing said.
+        let grace = (crate::question::WINDOW.saturating_add(options.reply_settle))
+            .max(options.empty_reply_wait)
+            .saturating_add(Duration::from_secs(1));
         self.call_within(deadline, |client| async move {
             let link = client.clone();
             tokio::select! {
@@ -997,14 +1000,20 @@ impl HubSession {
         dropped
     }
 }
-/// Returns once `client`'s link has been down for `grace`.
-async fn lost(client: &Client, grace: Duration) {
+/// Returns once `client`'s link has been down for `grace` without coming back.
+///
+/// Looked at every quarter of a second rather than waited for: a session that
+/// a failed send invalidated is down without anything being woken, and a link
+/// that came back starts a new grace when it drops again.
+pub(crate) async fn lost(client: &Client, grace: Duration) {
+    let mut down: Option<Instant> = None;
     loop {
-        client.transport.stopped().await;
-        tokio::time::sleep(grace).await;
-        if !alive(client).await {
+        if alive(client).await {
+            down = None;
+        } else if down.get_or_insert_with(Instant::now).elapsed() >= grace {
             return;
         }
+        tokio::time::sleep(Duration::from_millis(250)).await;
     }
 }
 /// Hold a new link to the settle window: `Ok` once it has stayed up for

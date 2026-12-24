@@ -2,7 +2,7 @@
 
 ## 2026-12-23: fixed, a WSS link that went silent looked up until something was sent
 
-`WssTransport`'s read loop (`src/transport.rs`) waited on the socket with no bound, so a network that went away without closing it was noticed only when a write failed, minutes later. `next_heard` now pings after 20 s of silence and drops the link after 10 more (`a_hub_that_stops_answering_is_noticed_with_nothing_asked`, `a_quiet_hub_that_answers_pings_is_kept`), and `HubSession::ask` no longer waits out its timeout on a link that is gone (`a_question_on_a_lost_link_does_not_wait_out_its_time`). On MQTT the client's own keep-alive of 60 s does this. Open: `Client::ask` without a session still waits for its timeout.
+`WssTransport`'s read loop (`src/transport.rs`) waited on the socket with no bound, so a network that went away without closing it was noticed only when a write failed, minutes later. `next_heard` now pings after 20 s of silence and drops the link after 10 more (`a_hub_that_stops_answering_is_noticed_with_nothing_asked`, `a_quiet_hub_that_answers_pings_is_kept`), and `HubSession::ask` no longer waits out its timeout on a link that is gone (`a_question_on_a_lost_link_does_not_wait_out_its_time`). On MQTT the client's own keep-alive of 60 s does this. Open: `Client::ask` without a session still waits for its timeout. Open: only whole messages count as heard, so a hub message of up to 64 KB that takes more than 30 s to arrive (under about 2 KB/s) drops the link, which is then made again.
 
 ## 2026-12-17 - Fixed: a question was lost to a short disconnect; open: one written to a dying link
 

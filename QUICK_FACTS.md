@@ -115,4 +115,4 @@ cargo package --allow-dirty --list
 
 **Managed hub recovery.** `ask` normally waits 12 seconds. Only a matching recovery notice before any answer grants up to 45 additional seconds once. An explicit `RequestOptions.timeout` or cancellation still limits the call. The client never repeats the command.
 
-**A silent WSS link.** The client pings a hub that has said nothing for 20 s and drops the link when nothing comes back within 10 s (`WSS_HEARTBEAT`, `src/transport.rs`). `HubSession::ask` returns a connection error about 7 s after its link is lost; the question is not resent.
+**A silent WSS link.** The client pings a hub that has said nothing for 20 s and drops the link when nothing comes back within 10 s (`WSS_HEARTBEAT`, `src/transport.rs`). The 10 s count from the ping, which waits for a message being written. `HubSession::ask` returns a connection error once its link has been down for 7 s plus `reply_settle` (or `empty_reply_wait` plus 1 s, if longer), unless its own deadline comes first; the question is not resent.

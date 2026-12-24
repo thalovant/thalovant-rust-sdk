@@ -4346,3 +4346,78 @@ async fn a_question_on_a_lost_link_does_not_wait_out_its_time() {
     assert_eq!(heard.load(Ordering::SeqCst), 1);
     server.abort();
 }
+
+/// A message that takes longer to write than the heartbeat and its grace
+/// holds the ping back; a link busy sending is not a silent one.
+#[tokio::test]
+async fn a_slow_send_does_not_count_as_silence() {
+    let hub = FakeHub::start().await;
+    let dir = FixtureDir::new();
+    let link = quick_link(&hub.endpoint, &dir, Duration::from_millis(600)).await;
+    link.connect().await.unwrap();
+    let client = crate::Client {
+        identity: link.identity().clone(),
+        transport: RuntimeTransport::Wss(link.clone()),
+        conversations: Default::default(),
+        conversation_sequence: Default::default(),
+    };
+    let (entered, resume) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
+    *link.state.write_pause.lock().unwrap() = Some((entered.clone(), resume.clone()));
+    let sending = tokio::spawn({
+        let client = client.clone();
+        let data = json!({"text": "news ".repeat(40_000)});
+        async move {
+            client
+                .emit("a.long.one", data.as_object().unwrap().clone(), Map::new())
+                .await
+        }
+    });
+    timeout(Duration::from_secs(10), entered.notified())
+        .await
+        .expect("the first frame went out");
+    // Well past the heartbeat and its half, with the writer held throughout.
+    sleep(Duration::from_millis(2500)).await;
+    assert!(link.healthcheck().await.connected, "dropped while sending");
+    resume.notify_one();
+    timeout(Duration::from_secs(10), sending)
+        .await
+        .unwrap()
+        .unwrap()
+        .expect("the message was finished");
+    assert_eq!(hub.attempts.load(Ordering::SeqCst), 1);
+    link.disconnect().await.unwrap();
+}
+
+/// The grace of a lost link starts again when the link came back in between,
+/// and a session a failed send spoilt is lost without anything being woken.
+#[tokio::test]
+async fn a_link_is_lost_only_after_one_whole_grace_down() {
+    let hub = FakeHub::start().await;
+    let dir = FixtureDir::new();
+    let link = quick_link(&hub.endpoint, &dir, Duration::from_secs(20)).await;
+    link.connect().await.unwrap();
+    let client = crate::Client {
+        identity: link.identity().clone(),
+        transport: RuntimeTransport::Wss(link.clone()),
+        conversations: Default::default(),
+        conversation_sequence: Default::default(),
+    };
+    let grace = Duration::from_secs(2);
+    let lost = tokio::spawn(async move { crate::session::lost(&client, grace).await });
+    let valid = |up: bool| link.state.session_valid.store(up, Ordering::Release);
+    valid(false);
+    sleep(Duration::from_millis(1200)).await;
+    valid(true);
+    sleep(Duration::from_millis(600)).await;
+    valid(false);
+    let again = std::time::Instant::now();
+    // Past the first drop's grace, not the second's.
+    sleep(Duration::from_millis(1000)).await;
+    assert!(!lost.is_finished(), "counted from the first drop");
+    timeout(Duration::from_secs(10), lost)
+        .await
+        .expect("a spoilt session was never noticed")
+        .unwrap();
+    assert!(again.elapsed() >= grace);
+    link.disconnect().await.unwrap();
+}
