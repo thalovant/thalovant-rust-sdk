@@ -560,8 +560,41 @@ fn check_page(tab: &Tab, spec: &Value) {
     }
 }
 
+/// How long [`refused`] keeps asking a port that neither refuses nor answers.
+const PORT_CHECK: Duration = Duration::from_secs(5);
+
+/// Nothing listens on the port: a connection to it is refused.
+///
+/// One connect does not tell on macOS. For a moment after a listener closes,
+/// the system can still complete the handshake of a new connection and then
+/// reset it before a byte comes back; the port is already free, and the next
+/// connection is refused (AUDIT.md, 2026-12-25). So a connection that opens
+/// is asked a question. The sign-in listener answers every request it reads,
+/// with a 404 for this one, which changes nothing in a sign-in: an answer
+/// means something listens. A connection that ends without a byte says
+/// nothing either way, and the port is asked again. Only a refused connection
+/// counts as refused; a port that keeps opening without ever answering or
+/// refusing is not.
 async fn refused(port: u16) -> bool {
-    TcpStream::connect(("127.0.0.1", port)).await.is_err()
+    let asked = tokio::time::timeout(PORT_CHECK, async {
+        loop {
+            let Ok(mut stream) = TcpStream::connect(("127.0.0.1", port)).await else {
+                return true;
+            };
+            let question = format!(
+                "GET /port-check HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
+            );
+            let _ = stream.write_all(question.as_bytes()).await;
+            let mut byte = [0u8; 1];
+            if matches!(stream.read(&mut byte).await, Ok(read) if read > 0) {
+                return false;
+            }
+            drop(stream);
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+    asked.unwrap_or(false)
 }
 
 /// Neither a synthetic secret, the verifier nor the state reaches an error:
