@@ -4596,8 +4596,13 @@ async fn a_question_too_late_for_its_turn_keeps_the_session_link() {
                 let (identity, dir) = (identity.clone(), dir.clone());
                 let (builds, latest) = (builds.clone(), latest.clone());
                 async move {
+                    let build = builds.fetch_add(1, Ordering::SeqCst);
+                    if build == 1 {
+                        // One failed look, which is what starts the window.
+                        return Err(ThalovantError::Connection("still away".into()));
+                    }
                     let client = connected_client(identity, dir).await?;
-                    if builds.fetch_add(1, Ordering::SeqCst) == 1 {
+                    if build == 2 {
                         // Something else is being written on the new link
                         // until the window has passed.
                         let RuntimeTransport::Wss(wss) = client.transport.clone() else {
@@ -4627,27 +4632,20 @@ async fn a_question_too_late_for_its_turn_keeps_the_session_link() {
     let first = latest.lock().unwrap().clone().unwrap();
     hub.go_away().await;
     link_noticed_down(&first).await;
-    let asking = {
-        let session = session.clone();
-        tokio::spawn(async move {
-            session
-                .ask("second", ask_within(Duration::from_secs(25)))
-                .await
-        })
-    };
-    // Back only after a failed look, which is what starts the window.
-    sleep(Duration::from_millis(400)).await;
     hub.come_back().await;
-    let error = asking.await.unwrap().unwrap_err();
+    let error = session
+        .ask("second", ask_within(Duration::from_secs(25)))
+        .await
+        .unwrap_err();
     assert!(error.is_timeout(), "{error:?}");
-    assert_eq!(builds.load(Ordering::SeqCst), 2);
+    assert_eq!(builds.load(Ordering::SeqCst), 3);
     assert_eq!(hub.heard(), 1, "the late question was not written");
     assert!(session.held(), "the link is kept");
     session
         .ask("third", ask_within(Duration::from_secs(25)))
         .await
         .unwrap();
-    assert_eq!(builds.load(Ordering::SeqCst), 2, "over the same link");
+    assert_eq!(builds.load(Ordering::SeqCst), 3, "over the same link");
     session.close().await.unwrap();
 }
 
