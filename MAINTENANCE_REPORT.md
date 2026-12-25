@@ -1,4 +1,4 @@
-## 2026-12-25: five more sign-in errors keep Retry-After
+## 2026-12-25: four more sign-in errors keep Retry-After
 
 Changed: `src/control.rs` (`ControlPlane::device_token_once`), `src/control/browser_login.rs` (`native_sign_in_config`), two tests in `src/control/browser_login_tests.rs`, CHANGELOG, the evidence hashes in `contracts/sdk-parity.json`. Why: two comments of the automated review were left on #105, which was closed when #107 replaced it, and #107 has the same gaps. The third, an unused `send_request`, is gone since #107.
 

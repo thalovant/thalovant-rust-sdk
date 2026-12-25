@@ -2,7 +2,7 @@
 
 ## 0.19.21 — Unreleased
 
-- **Five more sign-in errors keep the API's `Retry-After`.** `ThalovantError::retry_after()` was `None` for `DeviceLoginPending`, `DeviceLoginDenied` and `DeviceLoginExpired`, and for the 404 of an API that offers no browser sign-in, even when the answer named a wait in its header. `poll_device_login` still waits by the login's own interval, as before (`ControlPlane::device_token_once`, `native_sign_in_config`). Found by the automated review of #105, which #107 replaced.
+- **Four more sign-in errors keep the API's `Retry-After`.** `ThalovantError::retry_after()` was `None` for `DeviceLoginPending`, `DeviceLoginDenied` and `DeviceLoginExpired`, and for the 404 of an API that offers no browser sign-in, even when the answer named a wait in its header. The built-in device login still waits by the login's own interval between two polls, as before (`ControlPlane::device_token_once`, `native_sign_in_config`). Found by the automated review of #105, which #107 replaced.
 
 ## 0.19.20 — Unreleased
 
