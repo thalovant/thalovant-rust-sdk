@@ -1,3 +1,11 @@
+## 2026-12-25: CI tests built optimized, dependencies kept, audit tool prebuilt
+
+Changed: `.github/workflows/ci.yml`, and the test step of `auto-release.yml` and `publish.yml`. No source, no `Cargo.toml`. Why: the pull request checks took about 24 minutes, nearly all of it in `cargo test` (670 s on Linux, 1,028 s on macOS, 1,202 s on Windows, 1,101 s on the minimum Rust), running Argon2 and other cryptography unoptimized. The tests now build with `opt-level = 2`, set from the workflow's environment; debug assertions and overflow checks stay on. `Swatinem/rust-cache` keeps compiled dependencies (only `main` writes it), and `cargo-audit` 0.22.2 comes as the released binary instead of 130 s of compiling.
+
+Verification: pull request #126's own run, with nothing cached yet: minimum Rust 20.4 to 5.7 min, Linux 16.2 to 6.4 min, Windows 21.9 to 14.1 min, audit 2.5 min to 16 s. Not covered: the release workflows were not run; their test step carries the same two settings. `sign_ins_run_their_vectors` (`tests/browser_login.rs`) failed on macOS in that run and in the run of `main` at the same time (`closed` was false, expected true); it is recorded in AUDIT.md and is not caused by this change.
+
+Transparency Report: AI model Claude Fable 5.2 (Claude Code). Actions: workflow changes and these notes. Oversight: task set by the owner; CI on the PR; no line-by-line human review.
+
 ## 2026-12-25: four more sign-in errors keep Retry-After
 
 Changed: `src/control.rs` (`ControlPlane::device_token_once`), `src/control/browser_login.rs` (`native_sign_in_config`), two tests in `src/control/browser_login_tests.rs`, CHANGELOG, the evidence hashes in `contracts/sdk-parity.json`. Why: two comments of the automated review were left on #105, which was closed when #107 replaced it, and #107 has the same gaps. The third, an unused `send_request`, is gone since #107.

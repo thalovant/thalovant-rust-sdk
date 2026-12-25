@@ -91,6 +91,11 @@ jobs:
         run: cargo clippy --all-targets --all-features -- -D warnings
 
       - name: Run tests
+        # Built optimized, as in ci.yml: the tests are the same and take a
+        # third of the time. The crate that is packaged is not affected.
+        env:
+          CARGO_PROFILE_DEV_OPT_LEVEL: 2
+          CARGO_PROFILE_TEST_OPT_LEVEL: 2
         run: cargo test --all-features -- --test-threads=2
 
       - name: Build deterministic crate and CycloneDX SBOM
