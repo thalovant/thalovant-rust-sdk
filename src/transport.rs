@@ -12,6 +12,7 @@ use crate::{
         load_or_create_noise_key, noise_state_dir, pin_hub_key, save_cached_psk,
     },
     protocols::HubProtocol,
+    question::Unsent,
     tls::ensure_rustls_provider,
     wire::decode_hive_binary_frame,
 };
@@ -26,7 +27,7 @@ use serde_json::{json, Map, Value};
 use std::{
     path::{Path, PathBuf},
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU8, Ordering},
         Arc,
     },
     time::{Duration, SystemTime},
@@ -1110,8 +1111,51 @@ struct Carrier {
     send_by: Option<Instant>,
     /// Which session carried the message. Empty while none did.
     carried: std::sync::OnceLock<Carried>,
-    /// Its turn came too late: the message was not written and never will be.
-    late: AtomicBool,
+    /// Whether the message got the send path or was withdrawn before it did.
+    turn: AtomicU8,
+}
+
+/// Still in line for the send path.
+const WAITING: u8 = 0;
+/// The send path is the message's own; it may be written.
+const TAKEN: u8 = 1;
+/// Taken out of the line: never written.
+const WITHDRAWN: u8 = 2;
+
+impl Carrier {
+    /// Whether the message may go out, now that it has the send path.
+    fn take(&self) -> bool {
+        if self.send_by.is_some_and(|by| Instant::now() >= by) {
+            self.withdraw();
+            return false;
+        }
+        self.turn
+            .compare_exchange(WAITING, TAKEN, Ordering::AcqRel, Ordering::Acquire)
+            .map_or_else(|turn| turn == TAKEN, |_| true)
+    }
+
+    /// Take the message out of the line; false when it had its turn already.
+    fn withdraw(&self) -> bool {
+        self.turn
+            .compare_exchange(WAITING, WITHDRAWN, Ordering::AcqRel, Ordering::Acquire)
+            .map_or_else(|turn| turn == WITHDRAWN, |_| true)
+    }
+}
+
+/// Withdraws a message its caller stopped waiting for, and notes it.
+struct InLine<'a> {
+    carrier: &'a Carrier,
+    unsent: Option<&'a Unsent>,
+}
+
+impl Drop for InLine<'_> {
+    fn drop(&mut self) {
+        if self.carrier.withdraw() {
+            if let Some(unsent) = self.unsent {
+                unsent.note();
+            }
+        }
+    }
 }
 
 tokio::task_local! {
@@ -1122,44 +1166,68 @@ tokio::task_local! {
 /// Run `write`, and say which session its message went out on; `None` when
 /// the write never began. A send waits for the send path, and the link can
 /// move on to another session before it is free, so the session current
-/// before the write need not be the one that carried it. With `send_by`, a
-/// message whose turn comes at or after it is not written
-/// ([`still_in_time`]), and the last value returned is true.
+/// before the write need not be the one that carried it. A message still in
+/// line for the send path at `send_by`, or when its caller stops waiting, is
+/// withdrawn: it is never written, the link is left as it was, and `unsent`
+/// says so ([`still_in_time`]).
 pub(crate) async fn carried(
     send_by: Option<Instant>,
+    unsent: Option<&Unsent>,
     write: impl std::future::Future<Output = Result<()>>,
-) -> (Result<()>, Option<Carried>, bool) {
+) -> (Result<()>, Option<Carried>) {
+    if let Some(unsent) = unsent {
+        unsent.clear();
+    }
     let carrier = Arc::new(Carrier {
         send_by,
         ..Default::default()
     });
-    let outcome = CARRIER.scope(carrier.clone(), write).await;
+    let line = InLine {
+        carrier: &carrier,
+        unsent,
+    };
+    let write = CARRIER.scope(carrier.clone(), write);
+    tokio::pin!(write);
+    let outcome = tokio::select! {
+        biased;
+        outcome = &mut write => outcome,
+        () = async {
+            match send_by {
+                Some(by) => tokio::time::sleep_until(by).await,
+                None => std::future::pending().await,
+            }
+        } => if carrier.withdraw() {
+            Err(too_late())
+        } else {
+            write.await
+        },
+    };
+    if !matches!(outcome, Err(ThalovantError::Timeout(_))) {
+        // Not a wait that was too long, whether or not it had its turn.
+        carrier.take();
+    }
+    drop(line);
     // A write its caller stopped waiting for may still hold the other end;
     // what it noted, it noted before this looks.
     let session = carrier.carried.get().map(|carried| Carried {
         session: carried.session.clone(),
         closes: carried.closes,
     });
-    (outcome, session, carrier.late.load(Ordering::Acquire))
+    (outcome, session)
 }
 
 /// Whether the message this task writes for may still go out. Asked once its
 /// wait for the send path is over, before the cipher moves on: a message
 /// refused here leaves the link as it was.
 fn still_in_time() -> Result<()> {
-    let late = CARRIER
-        .try_with(|carrier| {
-            let late = carrier.send_by.is_some_and(|by| Instant::now() >= by);
-            carrier.late.store(late, Ordering::Release);
-            late
-        })
-        .unwrap_or(false);
-    if late {
-        return Err(ThalovantError::Timeout(
-            "the message waited too long for its turn and was not sent".into(),
-        ));
+    match CARRIER.try_with(|carrier| carrier.take()) {
+        Ok(false) => Err(too_late()),
+        _ => Ok(()),
     }
-    Ok(())
+}
+
+fn too_late() -> ThalovantError {
+    ThalovantError::Timeout("the message waited too long for its turn and was not sent".into())
 }
 
 /// Send one message on a task of its own, and wait for how it went.

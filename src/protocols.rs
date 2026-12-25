@@ -12,10 +12,21 @@ pub enum HubProtocol {
 pub const DEFAULT_PROTOCOL_PREFERENCE: &[HubProtocol] =
     &[HubProtocol::Wss, HubProtocol::Https, HubProtocol::Mqtt];
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SelectedHubEndpoint {
     pub protocol: HubProtocol,
     pub endpoint: String,
+}
+
+/// Without the `user:password@` the endpoint can be written with.
+impl std::fmt::Debug for SelectedHubEndpoint {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("SelectedHubEndpoint")
+            .field("protocol", &self.protocol)
+            .field("endpoint", &redact_endpoint_credentials(&self.endpoint))
+            .finish()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -266,10 +277,10 @@ fn states_port(master: &str) -> bool {
     let read = master
         .trim_matches(|character| character <= ' ')
         .replace(['\t', '\r', '\n'], "");
-    let Some(prefix) = url_prefix().find(&read) else {
+    let Some((_, rest)) = read.split_once(':') else {
         return false;
     };
-    let rest = &read[prefix.end()..];
+    let rest = rest.trim_start_matches(['/', '\\']);
     let authority = &rest[..rest.find(['/', '\\', '?', '#']).unwrap_or(rest.len())];
     let host = authority.rsplit('@').next().unwrap_or(authority);
     // Past an IPv6 literal, whose own colons are no port.
@@ -350,92 +361,54 @@ fn replace_any_prefix(value: &str, replacements: &[(&str, &str)]) -> String {
     value.to_string()
 }
 
-/// Strip any `user:pass@` userinfo from a URL-shaped endpoint. Used by both the
-/// non-secret serializer (`as_map(true)`) and the redacting `Debug` impls so the
-/// two views never disagree about what counts as a secret.
+/// `endpoint` without the `user:password@` of its authority. The one function
+/// behind every non-secret view: the serializers, the `Debug` impls and the
+/// strings inside a hub or client map ([`crate::redact`]).
 ///
-/// Only the userinfo (up to the authority's last `@`) is cut, read from the raw
-/// text, so the host is kept as written: a port that is no number, an empty
-/// host or a broken IPv6 literal does not make the value unparseable and so
-/// unredacted, and nothing gains or loses a trailing slash. The authority
-/// follows `scheme:` and one or more slashes or backslashes, or `//` with no
-/// scheme, after any leading spaces and control characters, and a copy
-/// without tabs and newlines is read too, as the WHATWG URL parser reads them
-/// all. A value with no userinfo, or that is no URL (a path on a Windows
-/// drive among them), is returned exactly as given. As
-/// thalovant-python-sdk 0.14.2's `_redact_credentials` cuts it.
+/// Only the userinfo goes, up to and with the last `@` of the authority; every
+/// other character stays as written. So a port that is no number or a broken
+/// IPv6 literal hides nothing, and neither do control characters before the
+/// URL. A URL reader drops tabs and line breaks before it reads a URL: the
+/// userinfo is looked for in a copy without them and cut out of the original.
+/// The query and the fragment are not redacted. As thalovant-python-sdk's
+/// `_redact_credentials`.
 pub(crate) fn redact_endpoint_credentials(endpoint: &str) -> String {
-    if let Some((from, to)) = userinfo_span(endpoint) {
-        return format!("{}{}", &endpoint[..from], &endpoint[to..]);
-    }
-    if endpoint.contains(['\t', '\n', '\r']) {
-        // Found in a copy without tabs and newlines, but cut from the original
-        // text, so the rest (a newline in the path, a tab in the scheme) is
-        // kept as written.
-        let mut squeezed = String::with_capacity(endpoint.len());
-        let mut origin: Vec<usize> = Vec::with_capacity(endpoint.len() + 1);
-        for (at, character) in endpoint.char_indices() {
-            if matches!(character, '\t' | '\n' | '\r') {
-                continue;
-            }
-            squeezed.push(character);
+    let mut flat = String::with_capacity(endpoint.len());
+    // Where each byte of `flat` stands in `endpoint`.
+    let mut origin: Vec<usize> = Vec::with_capacity(endpoint.len());
+    for (at, character) in endpoint.char_indices() {
+        if !matches!(character, '\t' | '\n' | '\r') {
+            flat.push(character);
             origin.extend((0..character.len_utf8()).map(|offset| at + offset));
         }
-        origin.push(endpoint.len());
-        if let Some((from, to)) = userinfo_span(&squeezed) {
-            return format!("{}{}", &endpoint[..origin[from]], &endpoint[origin[to]..]);
-        }
     }
-    endpoint.to_string()
+    let [strict, loose] = userinfo_patterns();
+    let Some(found) = strict.captures(&flat).or_else(|| loose.captures(&flat)) else {
+        return endpoint.to_string();
+    };
+    // Both end with the one-byte `@`, so neither index is out of bounds.
+    let (from, at) = (found[1].len(), found[0].len() - 1);
+    format!(
+        "{}{}",
+        &endpoint[..origin[from]],
+        &endpoint[origin[at] + 1..]
+    )
 }
 
-/// What precedes a URL's authority: after any leading spaces and control
-/// characters (a URL reader trims them all), `scheme:` and
-/// slashes or backslashes (none needed for a special scheme), or `//` with no scheme.
-fn url_prefix() -> &'static regex::Regex {
-    static PREFIX: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
-    PREFIX.get_or_init(|| {
-        regex::Regex::new(r"^[\x00-\x20]*(?:([A-Za-z][A-Za-z0-9+.\-]*):[/\\]*|//)")
-            .expect("the URL prefix pattern compiles")
+/// A URL up to its authority's last `@`, the part before the userinfo in group
+/// 1: first `//` with or without a scheme, then the other spellings. A special
+/// scheme takes any number of slashes: `https:user:pw@host` is
+/// `https://user:pw@host` to a URL reader. Any other has an authority only after
+/// two: in `mqtt:/alice@host` and `mqtt:///topic@name` the `@` is in the path.
+fn userinfo_patterns() -> &'static [regex::Regex; 2] {
+    static PATTERNS: std::sync::OnceLock<[regex::Regex; 2]> = std::sync::OnceLock::new();
+    PATTERNS.get_or_init(|| {
+        [
+            r"^([\x00-\x20\s]*(?:[A-Za-z][A-Za-z0-9+.\-]*:)?//)[^/?#]*@",
+            r"(?i)^([\x00-\x20\s]*(?:(?:https?|wss?|ftp|file):[/\\]*|[A-Z][A-Z0-9+.\-]*:[/\\]{2}))[^/\\?#]*@",
+        ]
+        .map(|pattern| regex::Regex::new(pattern).expect("the userinfo pattern compiles"))
     })
-}
-
-/// The byte range of the `user:password@` of `value`'s authority (from the
-/// authority's start to just after its last `@`), if it has one. A backslash
-/// ends the authority only for a special scheme (`http`, `https`, `ws`, `wss`,
-/// `ftp`, `file`, or none written), as the URL standard has it; for any other
-/// (`mqtt://user:pw\@host`) it is part of the userinfo. `/`, `?` and `#` end it
-/// for every scheme.
-fn userinfo_span(value: &str) -> Option<(usize, usize)> {
-    let captures = url_prefix().captures(value)?;
-    let start = captures.get(0)?.end();
-    let special = captures.get(1).is_none_or(|scheme| {
-        matches!(
-            scheme.as_str().to_ascii_lowercase().as_str(),
-            "http" | "https" | "ws" | "wss" | "ftp" | "file"
-        )
-    });
-    // `C:\Users\me@corp` is a path on a Windows drive, not a URL: no scheme is
-    // one letter, and only `c://` is read as one all the same.
-    if captures
-        .get(1)
-        .is_some_and(|scheme| scheme.len() == 1 && !value[scheme.end()..].starts_with("://"))
-    {
-        return None;
-    }
-    // A special scheme needs no slash (`https:user:pw@host` is `https://user:pw@host` to
-    // a URL reader); any other scheme needs at least one slash or backslash.
-    if !special && captures.get(0)?.as_str().ends_with(':') {
-        return None;
-    }
-    let rest = &value[start..];
-    let end = rest
-        .find(|character: char| {
-            matches!(character, '/' | '?' | '#') || (special && character == '\\')
-        })
-        .unwrap_or(rest.len());
-    let at = rest[..end].rfind('@')?;
-    Some((start, start + at + 1))
 }
 
 fn join_url_path(base: &str, extra: &str) -> String {
@@ -538,14 +511,15 @@ mod parity_0_14_2 {
                 "https://zoe:\tpw@host.example/a\nb",
                 "https://host.example/a\nb",
             ),
-            // A backslash ends the authority of a special scheme only.
+            // A backslash ends the authority, unless the scheme is followed by `//`.
+            (r"https://zoe:pw@host.example\path@x", "https://x"),
             (
-                r"https://zoe:pw@host.example\path@x",
-                r"https://host.example\path@x",
+                r"https:\\zoe:pw@host.example/a@b",
+                r"https:\\host.example/a@b",
             ),
             (r"mqtt://zoe:pw\@host.example/x", "mqtt://host.example/x"),
             (r"mqtts://zoe:pw\@host.example", "mqtts://host.example"),
-            // A special scheme needs no slash; any other scheme still needs one.
+            // A special scheme needs no slash; any other needs exactly two.
             ("https:zoe:pw@host.example", "https:host.example"),
             (
                 "WSS:zoe:pw@host.example:8443/x?q=1",
@@ -563,14 +537,57 @@ mod parity_0_14_2 {
                 "\u{1}\u{1f} wss:zoe:pw@host.example/x",
                 "\u{1}\u{1f} wss:host.example/x",
             ),
-            // A path on a Windows drive is no URL.
+            // A path on a Windows drive.
             (r"C:\Users\zoe@corp", r"C:\Users\zoe@corp"),
-            (r"d:\\zoe@corp\x", r"d:\\zoe@corp\x"),
             ("C:/zoe@corp/x", "C:/zoe@corp/x"),
             ("c://zoe:pw@host.example/x", "c://host.example/x"),
         ] {
             assert_eq!(redact_endpoint_credentials(given), expected, "{given}");
             assert_eq!(strip_url_userinfo(given), expected, "{given}");
+        }
+    }
+
+    /// The cases of thalovant-python-sdk's `docs/question-deadlines-porting.md`
+    /// and `tests/test_identity.py`.
+    #[test]
+    fn redaction_cuts_what_the_reference_cuts() {
+        for (given, expected) in [
+            ("\0https://user:pw@host", "\0https://host"),
+            ("\0\u{c}https:user:pw@host", "\0\u{c}https:host"),
+            ("\0//user:pw@host/x", "\0//host/x"),
+            ("ht\ttps://user:pw@\nhost/a", "ht\ttps://\nhost/a"),
+            ("ht\ttps:/user:p\nw@\r\nhost/a\nb", "ht\ttps:/\r\nhost/a\nb"),
+            ("https://\tuser:pw@host", "https://\thost"),
+            ("HTTPS://user:pw@Host/x?#", "HTTPS://Host/x?#"),
+            ("https:user:pw@host", "https:host"),
+            ("ws:/user:pw@host", "ws:/host"),
+            ("https:///user:pw@host", "https:///host"),
+            ("https:\\\\user:pw@host/a@b", "https:\\\\host/a@b"),
+            ("https://user:pw@[::1/hive", "https://[::1/hive"),
+            ("mqtts://user:pw@host:8883/a@b", "mqtts://host:8883/a@b"),
+            ("mqtt:\\\\user:pw@host", "mqtt:\\\\host"),
+            ("mqtt:/alice@example.com", "mqtt:/alice@example.com"),
+            ("mqtt:///topic@name", "mqtt:///topic@name"),
+            ("mqtt:alice@example.com", "mqtt:alice@example.com"),
+            ("https://host/a@b", "https://host/a@b"),
+            // Beyond the table.
+            (
+                "\0\u{c}\u{1b} https:/zoé:pw@host/x",
+                "\0\u{c}\u{1b} https:/host/x",
+            ),
+            ("\0note: zoé@example.com", "\0note: zoé@example.com"),
+            ("see \0https:zoé@example.com", "see \0https:zoé@example.com"),
+            ("https://zoé:pw@", "https://"),
+            ("m\tqtt:/\n//topic@name", "m\tqtt:/\n//topic@name"),
+            ("mqtt:/\n/zoé:pw@host/a@b", "mqtt:/\n/host/a@b"),
+            ("ftp:zoé:pw@host", "ftp:host"),
+            ("File:/zoé:pw@host", "File:/host"),
+            ("wss://[::1@x", "wss://x"),
+        ] {
+            assert_eq!(redact_endpoint_credentials(given), expected, "{given:?}");
+            // The same for a string anywhere in a hub or client map.
+            let shown = crate::redact::redact_value(&serde_json::json!({"refs": [{"at": given}]}));
+            assert_eq!(shown["refs"][0]["at"], expected, "{given:?}");
         }
     }
 

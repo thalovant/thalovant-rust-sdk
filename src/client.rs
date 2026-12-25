@@ -359,7 +359,7 @@ impl Client {
     }
 
     /// Wait for a link that dropped to come back, within the question's window.
-    async fn reach_link(
+    pub(crate) async fn reach_link(
         &self,
         wait: &mut Option<QuestionWait>,
         closes: u64,
@@ -367,17 +367,20 @@ impl Client {
         cause: ThalovantError,
     ) -> Result<()> {
         let stopped = || self.transport.closes() != closes;
-        let proof = self.transport.link_proven();
         if !worth_waiting_for(&cause) || stopped() || Instant::now() >= deadline {
             return Err(cause);
         }
-        let wait = wait.get_or_insert_with(|| QuestionWait::new(deadline));
+        let wait = wait.get_or_insert_with(|| {
+            let mut wait = QuestionWait::new(deadline);
+            wait.proof = Some(self.transport.link_proven());
+            wait
+        });
         let mut last = cause;
         loop {
             match wait.pause(stopped).await {
                 Err(()) => return Err(last),
                 Ok(false) => {
-                    if wait.whole {
+                    if let Some(proof) = wait.proof.filter(|_| wait.whole) {
                         self.transport.link_not_back_since(proof);
                     }
                     return Err(last);
@@ -481,7 +484,7 @@ impl Client {
             session: self.transport.verdict(),
             closes: self.transport.closes(),
         };
-        let (written, carrier, _) = carried(None, write).await;
+        let (written, carrier) = carried(None, None, write).await;
         // A close counts from the start of the send, unless the link has moved
         // on: one that ended an earlier session says nothing about this one.
         let Carried { session, closes } = carrier
@@ -794,6 +797,7 @@ impl Client {
         // The collector owns the remaining deadline so already received speech
         // is returned even when the transport write has not completed.
         let sent_context = context.clone();
+        let unsent = &unsent;
         let sending = async move {
             loop {
                 if wait
@@ -806,6 +810,7 @@ impl Client {
                 let send_by = wait.as_ref().map_or(deadline, |wait| wait.send_by);
                 let sent = crate::transport::carried(
                     Some(send_by),
+                    Some(unsent),
                     self.transport.emit_bus(
                         EVENT_RECOGNIZER_LOOP_UTTERANCE,
                         utterance_payload(prompt, lang),
@@ -814,17 +819,20 @@ impl Client {
                 )
                 .await;
                 match sent {
+                    // In line until its time was up; the link is good.
+                    (Err(late), None) if unsent.noted() => {
+                        return Err(if Instant::now() >= deadline {
+                            late
+                        } else {
+                            not_back_in_time()
+                        });
+                    }
                     // Only a send that wrote nothing is tried again. A timeout
                     // may still have a write under way, so it is not.
-                    (Err(error @ ThalovantError::Connection(_)), None, _) => {
+                    (Err(error @ ThalovantError::Connection(_)), None) => {
                         self.reach_link(&mut wait, closes, deadline, error).await?;
                     }
-                    (sent, _, late) => {
-                        if late {
-                            unsent.note();
-                        }
-                        return sent;
-                    }
+                    (sent, _) => return sent,
                 }
             }
         };

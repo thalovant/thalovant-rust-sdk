@@ -7,11 +7,13 @@ Read first: a `HubSession` now drops the future of your connection factory when 
 - **`HubSession::ask` never lasts longer than the timeout you give it.** Making the first connection, replacing a dead one and taking down a link after a failure could each add seconds. A question whose time ran out before it was sent no longer takes the session's link down (`HubSession::ensure_for_question` and `call_within` in `src/session.rs`).
 - **`HubSession::close()` no longer waits for a connection attempt that hangs.** It ends it.
 - **A question waits for a dropped link once, for 6 seconds.** The session and the client each had a window of their own, so a question could go out up to 12 seconds after it was asked. It is also checked again just before its first byte: one that waited for its turn past the window is not written, and the session keeps the link it did not use.
+- **A question that times out, or is given up, behind another message is withdrawn.** It is never written, and the session keeps its link. When only the 6 seconds ended, the error is a connection error.
 - **Another message going out no longer counts as the question having gone out.** The question then failed though nothing of it was written, instead of waiting for the link.
 - **A wait that ends in vain no longer hides a link that came up meanwhile,** and one overtaken by `close()` no longer takes down a connection another task made since.
 - **`https://hub.example.com:443` means port 443 again.** Since 0.19.11 a port that is the scheme's own (443 for `https`, 80 for `http`) was read as no port, and 5679 was used. Real sign-ins name their port in `default_port` and were not affected.
-- **Redaction:** the credentials of a URL behind a leading control character are cut, and a Windows path with an `@` in it (`C:\Users\zoe@corp`) is left as it is.
-- No signature changed. Found by the automated review of #108, #111, #112, #113, #116. Tests: `src/session.rs`, `src/transport_noise_tests.rs`, `src/protocols.rs`.
+- **Redaction cuts `user:password@` and nothing else.** Credentials behind a leading control character are cut, and tabs and line breaks around them stay. With a scheme other than `http`, `https`, `ws`, `wss`, `ftp` and `file`, only exactly two slashes start a host: `mqtt:/alice@example.com`, `mqtt:///topic@name` and `C:\Users\zoe@corp` stay as written. The `Debug` of `SelectedHubEndpoint`, and so of a `BootstrapIdentityResult`, shows no credentials.
+- **A blank port hides no other.** The port is the first of `default_port`, `defaultPort`, `port` and `hub_http_port` that is not null, empty or spaces; all blank gives 5679. A value that is no port is still refused. A blank `THALOVANT_HUB_HTTP_PORT` no longer hides `THALOVANT_DEFAULT_PORT`.
+- No signature changed. Found by the automated review of #108, #111, #112, #113, #116. Same rules as thalovant-python-sdk #135. Tests: `src/session.rs`, `src/transport_noise_tests.rs`, `src/protocols.rs`, `src/identity.rs`.
 
 ## 0.19.18 — Unreleased
 

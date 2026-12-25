@@ -4513,9 +4513,12 @@ async fn a_question_is_not_written_after_its_window() {
                 .await
         })
     };
-    sleep(Duration::from_millis(1200)).await;
+    let error = asking.await.unwrap().unwrap_err();
+    assert!(
+        error.is_connection_error(),
+        "only the window ended: {error:?}"
+    );
     drop(writer);
-    assert!(asking.await.unwrap().unwrap_err().is_timeout());
     sleep(Duration::from_millis(300)).await;
     assert_eq!(hub.heard(), 0);
     assert!(client.healthcheck().await.connected);
@@ -4637,7 +4640,7 @@ async fn a_question_too_late_for_its_turn_keeps_the_session_link() {
         .ask("second", ask_within(Duration::from_secs(25)))
         .await
         .unwrap_err();
-    assert!(error.is_timeout(), "{error:?}");
+    assert!(error.is_connection_error(), "{error:?}");
     assert_eq!(builds.load(Ordering::SeqCst), 3);
     assert_eq!(hub.heard(), 1, "the late question was not written");
     assert!(session.held(), "the link is kept");
@@ -4647,6 +4650,87 @@ async fn a_question_too_late_for_its_turn_keeps_the_session_link() {
         .unwrap();
     assert_eq!(builds.load(Ordering::SeqCst), 3, "over the same link");
     session.close().await.unwrap();
+}
+
+/// A question that times out, or is given up, in line behind another message
+/// is withdrawn: never written, and the session keeps its link.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_question_out_of_time_in_line_is_withdrawn_and_keeps_the_link() {
+    let hub = DroppingHub::start().await;
+    let state = FixtureDir::new();
+    let client = connected_client(hub.identity(), state.0.clone())
+        .await
+        .unwrap();
+    let RuntimeTransport::Wss(wss) = client.transport.clone() else {
+        panic!("a WSS client")
+    };
+    let builds = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let session = crate::HubSession::new(
+        {
+            let builds = builds.clone();
+            move || {
+                builds.fetch_add(1, Ordering::SeqCst);
+                let client = client.clone();
+                async move { Ok(client) }
+            }
+        },
+        crate::HubSessionPolicy::default(),
+    )
+    .unwrap()
+    .with_settle_window(Duration::ZERO);
+    session
+        .ask("first", ask_within(Duration::from_secs(25)))
+        .await
+        .unwrap();
+    let writer = wss.state.writer.lock().await;
+    let error = session
+        .ask("second", ask_within(Duration::from_millis(500)))
+        .await
+        .unwrap_err();
+    assert!(error.is_timeout(), "{error:?}");
+    let given_up = session.ask("third", ask_within(Duration::from_secs(25)));
+    assert!(timeout(Duration::from_millis(300), given_up).await.is_err());
+    drop(writer);
+    sleep(Duration::from_millis(300)).await;
+    assert_eq!(hub.heard(), 1, "neither was written");
+    assert!(session.held(), "the link is kept");
+    session
+        .ask("fourth", ask_within(Duration::from_secs(25)))
+        .await
+        .unwrap();
+    assert_eq!(hub.heard(), 2);
+    assert_eq!(builds.load(Ordering::SeqCst), 1, "over the same link");
+    session.close().await.unwrap();
+}
+
+/// A window that ends in vain does not take back a link that came up in it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_client_that_reconnected_in_the_window_stays_proven() {
+    let mut hub = DroppingHub::start().await;
+    let state = FixtureDir::new();
+    let client = connected_client(hub.identity(), state.0.clone())
+        .await
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(25);
+    let closes = client.transport.closes();
+    let gone = || ThalovantError::Connection("gone".into());
+    hub.go_away().await;
+    link_noticed_down(&client).await;
+    hub.come_back().await;
+    let mut wait = None;
+    client
+        .reach_link(&mut wait, closes, deadline, gone())
+        .await
+        .unwrap();
+    hub.go_away().await;
+    link_noticed_down(&client).await;
+    assert!(client
+        .reach_link(&mut wait, closes, deadline, gone())
+        .await
+        .is_err());
+    assert!(wait.unwrap().whole);
+    assert_ne!(client.transport.link_proven(), 0);
+    client.close().await.unwrap();
 }
 
 /// Taking down the link after a question failed does not add to its time.

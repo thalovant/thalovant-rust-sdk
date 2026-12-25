@@ -47,15 +47,20 @@ pub(crate) fn not_back_in_time() -> ThalovantError {
     )
 }
 
-/// Set by the client for the session that gave it a question it did not send.
+/// Set by the client for the session that gave it a question of which nothing
+/// was written because it was still in line for the send path when its time
+/// ran out: such a failure says nothing against the link.
 #[derive(Clone, Default)]
 pub(crate) struct Unsent(Arc<AtomicBool>);
 
 impl Unsent {
-    /// The question's turn came too late and nothing of it was written: its
-    /// failure says nothing against the link.
     pub(crate) fn note(&self) {
         self.0.store(true, Ordering::Release);
+    }
+
+    /// Another send of the question begins.
+    pub(crate) fn clear(&self) {
+        self.0.store(false, Ordering::Release);
     }
 
     pub(crate) fn noted(&self) -> bool {
@@ -69,6 +74,9 @@ pub(crate) struct QuestionWait {
     /// The window was not shortened by the caller's deadline, so running out
     /// of it says the link is really gone.
     pub(crate) whole: bool,
+    /// The client's proof of its link when the client opened the window; none
+    /// for a window its session opened, before it had this client's link.
+    pub(crate) proof: Option<u64>,
     step: usize,
 }
 
@@ -78,6 +86,7 @@ impl QuestionWait {
         Self {
             send_by: full.min(deadline),
             whole: full <= deadline,
+            proof: None,
             step: 0,
         }
     }
