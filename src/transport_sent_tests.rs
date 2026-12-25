@@ -371,7 +371,12 @@ fn session_for(hub: &ScriptedHub, state: &FixtureDir) -> crate::HubSession {
 #[tokio::test]
 async fn a_hub_sessions_emit_and_reply_on_a_link_the_hub_refuses_are_the_refusal() {
     let endings = [Ending::Code(1008), Ending::NoStatus];
-    let hub = ScriptedHub::start([endings.map(refuse), endings.map(refuse)].concat()).await;
+    // Two links per ending, so each of the two sends meets both endings.
+    let scripts: Vec<Script> = endings
+        .into_iter()
+        .flat_map(|ending| [refuse(ending), refuse(ending)])
+        .collect();
+    let hub = ScriptedHub::start(scripts).await;
     let state = FixtureDir::new();
     for ending in endings {
         let session = session_for(&hub, &state);
@@ -583,12 +588,15 @@ async fn waiting_send(
         let before = hub.frames();
         let client = linked(hub, state).await;
         let connected = Instant::now();
+        let session = client.transport.verdict();
         let sending = tokio::spawn({
             let client = client.clone();
             async move { client.emit("test.event", Map::new(), Map::new()).await }
         });
         hub.has_read(before + 2).await;
-        if connected.elapsed() < REFUSAL_SETTLE / 2 {
+        // The window counts from the handshake, which ended before
+        // `connected` was taken: a stall in between can have used it up.
+        if session.pending() && connected.elapsed() < REFUSAL_SETTLE / 2 {
             return (client, sending);
         }
         let _ = client.close().await;

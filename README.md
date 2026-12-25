@@ -634,11 +634,11 @@ On WSS, a hub that has said nothing for 20 seconds is pinged, and the connection
 
 ## A send that returns
 
-Caveats first. `Ok` from a send that waits for no answer (`emit`, `reply`, `send_utterance`, `send_action`, `send_code`, `propagate`, `escalate`, `broadcast`) means the message was written and the hub holds the connection. It does not mean the hub acted on it: a hub can take an event and drop or deny it without a word, so use `ask` when the answer matters. A refusal that comes later than 750 ms after the handshake is not seen. Over MQTT there is no close to read, and `Ok` only means the message was written.
+Caveats first. `Ok` from a send that waits for no answer (`emit`, `reply`, `send_utterance`, `send_action`, `send_code`, `propagate`, `escalate`, `broadcast`) means the message was written and the hub holds the connection. It does not mean the hub acted on it: a hub can take an event and drop or deny it without a word, so use `ask` when the answer matters. A refusal that comes later than 750 ms after the handshake is not seen. Over MQTT there is no close to read, and `Ok` only means the message was written. The same when your program closes the client while the send waits: it returns `Ok` at once, with no word from the hub.
 
 The first time a key connects (or when the hub has pinned another key for this connection), the hub accepts with silence and refuses by closing the link. So the first send on such a WebSocket link waits until the hub has spoken, has kept the link for 750 ms, or has closed it. That is at most 750 ms, once per link; a link opened with a key the hub already knows, HTTPS and every later send do not wait.
 
-When the hub closed the link, the send fails and the message was not delivered:
+When the hub refused the link, the send fails with the refusal and the message was not delivered. Any other connection error before the hub confirmed leaves that unknown: the hub may hold the message, so do not send again something that must not happen twice.
 
 ```rust,no_run
 async fn run(client: thalovant::Client) -> thalovant::Result<()> {

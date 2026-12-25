@@ -320,7 +320,7 @@
       "tests": {
         "src/client.rs": "03342851f311c56eaec042a184466745a7f53b8944136436ebb0b00d5ea5d5d8",
         "src/transport_noise_tests.rs": "4398a886a5ab3bac995f377372736eebf9b1191d07e78c267b9d29d90e37af18",
-        "src/transport_sent_tests.rs": "be16121fc23d55f436430d2555657d735c5e8fac3cf469f3ff1702a53a43f8fe",
+        "src/transport_sent_tests.rs": "2a16834aea268689f11aa2e0d40ceb48772c5ece6a8b65490ae11b34405628de",
         "tests/data/reply-claim-vectors.json": "303bc10666baafbc85e67d7a9dcd6e0fbb16a99e539aed6d829fb0f4744c96b8",
         "tests/noise_interop.rs": "597a35f8da9564381c216fa638dc59cf408512ee82543b987dfd944add9267c8",
         "tests/reply_claims.rs": "964ba8a3892a7d8fd4d0fd1a3d3490bd5e8a384e3191b5c3d497b67895017670"
