@@ -13,7 +13,6 @@ Still open:
 
 `tests/browser_login.rs:741` compares what a sign-in produced with its vector. On 2026-12-25 the macOS job failed twice at the same minute, on pull request #126 (run 51834904338) and on `main` (run 51834668741, commit 5c55095), while the same commit had passed on macOS half an hour earlier (#124). In both failures one value differed: `closed` was `false` where the vector expects `true`. `closed` comes from `refused(port)` (`tests/browser_login.rs:563`), one `TcpStream::connect` to the sign-in listener's port right after the sign-in ended. Not investigated further: either the listener is released a moment after `browser_login` returns, or the freed port was taken again by another test of the same binary. Linux, Windows and the minimum-Rust job passed in both runs. Over the day: one failure in ten macOS runs with the default build, two in three with tests built at `opt-level = 2` (pull request #126), which is why `.github/workflows/ci.yml` keeps the default build on macOS. `LoopbackListener::close` (`src/loopback.rs`) drops the listener before `browser_login` returns, which points at the second cause: the port is free, and another test of the same binary binds it before `refused` connects.
 
-
 ## 2026-12-25: fixed, a session's question could outlast its timeout
 
 `HubSession::call_within` (`src/session.rs`) put only the wait for the session under the question's deadline; the first connection and the cleanup after a failure were not, and `HubSession::close` waited for an attempt under way (left open on 2026-12-17). The recovery window was opened twice, by the session and by the client. All of it is one deadline and one window now. Tests: `an_attempt_that_hangs_bounds_neither_a_question_nor_close`, `a_question_out_of_time_before_it_is_sent_keeps_the_link` (`src/session.rs`), `a_session_question_has_one_window_for_both_layers`, `the_cleanup_after_a_question_stays_inside_its_time`, `a_question_is_not_written_after_its_window`, `a_question_too_late_for_its_turn_keeps_the_session_link`, `a_question_out_of_time_in_line_is_withdrawn_and_keeps_the_link`, `a_client_that_reconnected_in_the_window_stays_proven`, `another_send_does_not_count_as_the_question_having_gone_out` (`src/transport_noise_tests.rs`).
@@ -49,7 +48,6 @@ A question asked while the link was down, or whose link died before its first by
 ## 2026-12-15: fixed, default port 443 differed from every other SDK
 
 A hand-written identity with a host and no port got 443 here and 5679 elsewhere, and `hub_http_port` was ignored. `DEFAULT_PORT` (`src/identity.rs`) is now 5679 and the alias is read. Behaviour change for such identities; sign-in identities name their port.
-
 
 ## 2026-12-15: known trade-off, slashless special-scheme text loses what precedes `@`
 
