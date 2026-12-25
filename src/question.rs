@@ -3,6 +3,8 @@
 //! only a send that failed before its first byte is tried again, because the
 //! hub runs every copy it receives -- a light switched twice, two timers.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::time::Instant;
@@ -43,6 +45,22 @@ pub(crate) fn not_back_in_time() -> ThalovantError {
     ThalovantError::Connection(
         "the link to the hub did not come back in time to send the question".into(),
     )
+}
+
+/// Set by the client for the session that gave it a question it did not send.
+#[derive(Clone, Default)]
+pub(crate) struct Unsent(Arc<AtomicBool>);
+
+impl Unsent {
+    /// The question's turn came too late and nothing of it was written: its
+    /// failure says nothing against the link.
+    pub(crate) fn note(&self) {
+        self.0.store(true, Ordering::Release);
+    }
+
+    pub(crate) fn noted(&self) -> bool {
+        self.0.load(Ordering::Acquire)
+    }
 }
 
 /// One question's window for getting its link back.

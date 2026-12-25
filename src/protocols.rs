@@ -240,7 +240,9 @@ pub fn endpoint_from_domain(domain: &str, protocol: HubProtocol) -> Option<Strin
 
 pub fn endpoint_base(master: &str, default_port: u16, default_path: &str) -> String {
     if let Ok(mut url) = reqwest::Url::parse(master) {
-        if url.port().is_none() && !states_port(master) {
+        // Only a scheme with a port of its own hides one that was stated.
+        let hides = url.port().is_none() && url.port_or_known_default().is_some();
+        if url.port().is_none() && !(hides && states_port(master)) {
             let _ = url.set_port(Some(default_port));
         }
         url.set_path(&join_url_path(url.path(), default_path));
@@ -256,13 +258,18 @@ pub fn endpoint_base(master: &str, default_port: u16, default_path: &str) -> Str
     )
 }
 
-/// Whether the URL `master` names a port itself. Read from its text: a parsed
-/// URL no longer shows one that is its scheme's default (`https://host:443`).
+/// Whether the `http`, `https`, `ws` or `wss` URL `master` names a port itself.
+/// Read from its text: a parsed URL no longer shows one that is its scheme's
+/// default (`https://host:443`).
 fn states_port(master: &str) -> bool {
-    let Some(prefix) = url_prefix().find(master) else {
+    // A URL reader skips these: `https://host:<TAB>/x` names no port.
+    let read = master
+        .trim_matches(|character| character <= ' ')
+        .replace(['\t', '\r', '\n'], "");
+    let Some(prefix) = url_prefix().find(&read) else {
         return false;
     };
-    let rest = &master[prefix.end()..];
+    let rest = &read[prefix.end()..];
     let authority = &rest[..rest.find(['/', '\\', '?', '#']).unwrap_or(rest.len())];
     let host = authority.rsplit('@').next().unwrap_or(authority);
     // Past an IPv6 literal, whose own colons are no port.
@@ -471,6 +478,21 @@ mod stated_ports {
                 "https://zoe:pw@hub.example.com:5679/a:443/p",
             ),
             ("https://[::1]", "https://[::1]:5679/p"),
+            // A URL reader skips tabs, line ends and what surrounds the URL.
+            (
+                "https://hub.example.com:\t/x",
+                "https://hub.example.com:5679/x/p",
+            ),
+            (
+                "https://hub.example.com: ",
+                "https://hub.example.com:5679/p",
+            ),
+            ("https://hub.example.com:4\n43", "https://hub.example.com/p"),
+            // Another scheme's backslash belongs to the password.
+            (
+                "mqtt://zoe:p\\w@hub.example.com",
+                "mqtt://zoe:p%5Cw@hub.example.com:5679/p",
+            ),
         ] {
             assert_eq!(endpoint_base(master, 5679, "/p"), expected, "{master}");
         }
@@ -564,6 +586,7 @@ mod parity_0_14_2 {
             "ht\ttps://zoe:sentinel-pw@host.example/x",
         ] {
             let shown = redact_endpoint_credentials(given);
+            assert_eq!(strip_url_userinfo(given), shown, "{given:?}");
             assert!(!shown.contains("sentinel-pw"), "{given:?} -> {shown:?}");
             assert!(!shown.contains("zoe"), "{given:?} -> {shown:?}");
             assert!(shown.ends_with("host.example/x"), "{given:?} -> {shown:?}");

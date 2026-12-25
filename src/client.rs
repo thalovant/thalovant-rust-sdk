@@ -1,4 +1,4 @@
-use crate::question::{not_back_in_time, worth_waiting_for, QuestionWait};
+use crate::question::{not_back_in_time, worth_waiting_for, QuestionWait, Unsent};
 use crate::{
     constants::{
         EVENT_INTENT_FAILURE, EVENT_INTENT_UNMATCHED, EVENT_OVOS_UTTERANCE_SPEAK,
@@ -481,7 +481,7 @@ impl Client {
             session: self.transport.verdict(),
             closes: self.transport.closes(),
         };
-        let (written, carrier) = carried(None, write).await;
+        let (written, carrier, _) = carried(None, write).await;
         // A close counts from the start of the send, unless the link has moved
         // on: one that ended an earlier session says nothing about this one.
         let Carried { session, closes } = carrier
@@ -720,11 +720,13 @@ impl Client {
         options: AskOptions,
         hints: crate::RequestContextOptions,
     ) -> Result<Reply> {
-        self.ask_until(text, options, hints, None, None).await
+        self.ask_until(text, options, hints, None, None, Unsent::default())
+            .await
     }
 
     /// `wait` is the window a session already opened for this question: what
-    /// is left of it is all this layer may spend on the link.
+    /// is left of it is all this layer may spend on the link. `unsent` tells
+    /// it of a question that failed only because its turn came too late.
     pub(crate) async fn ask_until(
         &self,
         text: &str,
@@ -732,6 +734,7 @@ impl Client {
         hints: crate::RequestContextOptions,
         session_deadline: Option<Instant>,
         mut wait: Option<QuestionWait>,
+        unsent: Unsent,
     ) -> Result<Reply> {
         options.request.context = crate::request_context(options.request.context.as_ref(), &hints);
         let prompt = text.trim();
@@ -769,6 +772,7 @@ impl Client {
             self.reach_link(&mut wait, closes, deadline, error).await?;
         }
         if Instant::now() >= deadline {
+            unsent.note();
             return Err(ThalovantError::Timeout(
                 "utterance handling timed out".into(),
             ));
@@ -796,6 +800,7 @@ impl Client {
                     .as_ref()
                     .is_some_and(|wait| wait.expired() || self.transport.closes() != closes)
                 {
+                    unsent.note();
                     return Err(not_back_in_time());
                 }
                 let send_by = wait.as_ref().map_or(deadline, |wait| wait.send_by);
@@ -811,10 +816,15 @@ impl Client {
                 match sent {
                     // Only a send that wrote nothing is tried again. A timeout
                     // may still have a write under way, so it is not.
-                    (Err(error @ ThalovantError::Connection(_)), None) => {
+                    (Err(error @ ThalovantError::Connection(_)), None, _) => {
                         self.reach_link(&mut wait, closes, deadline, error).await?;
                     }
-                    (sent, _) => return sent,
+                    (sent, _, late) => {
+                        if late {
+                            unsent.note();
+                        }
+                        return sent;
+                    }
                 }
             }
         };

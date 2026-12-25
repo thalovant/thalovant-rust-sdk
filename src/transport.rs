@@ -1110,6 +1110,8 @@ struct Carrier {
     send_by: Option<Instant>,
     /// Which session carried the message. Empty while none did.
     carried: std::sync::OnceLock<Carried>,
+    /// Its turn came too late: the message was not written and never will be.
+    late: AtomicBool,
 }
 
 tokio::task_local! {
@@ -1122,11 +1124,11 @@ tokio::task_local! {
 /// move on to another session before it is free, so the session current
 /// before the write need not be the one that carried it. With `send_by`, a
 /// message whose turn comes at or after it is not written
-/// ([`still_in_time`]).
+/// ([`still_in_time`]), and the last value returned is true.
 pub(crate) async fn carried(
     send_by: Option<Instant>,
     write: impl std::future::Future<Output = Result<()>>,
-) -> (Result<()>, Option<Carried>) {
+) -> (Result<()>, Option<Carried>, bool) {
     let carrier = Arc::new(Carrier {
         send_by,
         ..Default::default()
@@ -1138,7 +1140,7 @@ pub(crate) async fn carried(
         session: carried.session.clone(),
         closes: carried.closes,
     });
-    (outcome, session)
+    (outcome, session, carrier.late.load(Ordering::Acquire))
 }
 
 /// Whether the message this task writes for may still go out. Asked once its
@@ -1146,7 +1148,11 @@ pub(crate) async fn carried(
 /// refused here leaves the link as it was.
 fn still_in_time() -> Result<()> {
     let late = CARRIER
-        .try_with(|carrier| carrier.send_by.is_some_and(|by| Instant::now() >= by))
+        .try_with(|carrier| {
+            let late = carrier.send_by.is_some_and(|by| Instant::now() >= by);
+            carrier.late.store(late, Ordering::Release);
+            late
+        })
         .unwrap_or(false);
     if late {
         return Err(ThalovantError::Timeout(

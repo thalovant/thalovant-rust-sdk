@@ -1,5 +1,5 @@
 //! Managed hub connections with explicit host scheduling and no ambiguous replay.
-use crate::question::{not_back_in_time, worth_waiting_for, QuestionWait};
+use crate::question::{not_back_in_time, worth_waiting_for, QuestionWait, Unsent};
 use crate::transport::TransportConnectionPhase;
 use crate::{AskOptions, Client, Context, Data, Event, Identity, Reply, Result, ThalovantError};
 use futures_util::future::BoxFuture;
@@ -786,18 +786,20 @@ impl HubSession {
         F: FnOnce(Client) -> Fut,
         Fut: Future<Output = Result<T>>,
     {
-        self.call_within(None, |client, _| operation(client)).await
+        self.call_within(None, |client, _, _| operation(client))
+            .await
     }
     /// `question_deadline` is set for an ask, which may wait for its link: it
     /// bounds the wait for the session, the link and the cleanup after a
     /// failure, and `operation` gets what the wait for the link left over.
+    /// A failure it notes as [`Unsent`] leaves a link that is up alone.
     async fn call_within<T, F, Fut>(
         &self,
         question_deadline: Option<Instant>,
         operation: F,
     ) -> Result<T>
     where
-        F: FnOnce(Client, Option<QuestionWait>) -> Fut,
+        F: FnOnce(Client, Option<QuestionWait>, Unsent) -> Fut,
         Fut: Future<Output = Result<T>>,
     {
         // A preceding question can be waiting on a recovering runtime.
@@ -820,14 +822,15 @@ impl HubSession {
         if wait.as_ref().is_some_and(QuestionWait::expired) {
             return Err(not_back_in_time());
         }
+        let unsent = Unsent::default();
+        let link = client.clone();
         let result = if let Some(deadline) = question_deadline {
-            let link = client.clone();
             // A queued command belongs to the original peer. Let buffered
             // answers win, but never wait out a grace on a lost link or
             // resend on a fresh one. Other operations retain drain-on-close.
             tokio::select! {
                 biased;
-                reply = operation(client, wait) => reply,
+                reply = operation(client, wait, unsent.clone()) => reply,
                 () = self.closing() => Err(ThalovantError::Connection("hub session is closed".into())),
                 _ = async {
                     tokio::time::sleep_until(deadline.into()).await;
@@ -837,7 +840,7 @@ impl HubSession {
                 } => Err(ThalovantError::Connection("hub disconnected during recovery".into())),
             }
         } else {
-            operation(client, wait).await
+            operation(client, wait, unsent.clone()).await
         };
         // A refusal, or a request handled with nothing to say: either one is
         // the hub answering, which proves a live, authenticated session.
@@ -847,7 +850,8 @@ impl HubSession {
                     error,
                     ThalovantError::Runtime(_) | ThalovantError::PolicyDenied { .. }
                 ))
-        }) {
+        }) && !(unsent.noted() && alive(&link).await)
+        {
             let dropping = self.drop_client(&mut held);
             match question_deadline {
                 // Started in any case; what is not over in time is finished
@@ -865,8 +869,8 @@ impl HubSession {
     ///
     /// A [`ThalovantError::Runtime`], a refusal and an ask the hub finished
     /// without speaking ([`ThalovantError::is_no_reply`]) leave the link up:
-    /// the hub answered. Any other failure drops it, and the next call builds
-    /// another.
+    /// the hub answered. So does a question that was too late to be sent. Any
+    /// other failure drops it, and the next call builds another.
     pub async fn ask(&self, text: &str, options: AskOptions) -> Result<Reply> {
         let timeout = options.request.timeout.unwrap_or(Duration::from_secs(12));
         let deadline = Instant::now().checked_add(timeout);
@@ -876,7 +880,7 @@ impl HubSession {
         let grace = (crate::question::WINDOW.saturating_add(options.reply_settle))
             .max(options.empty_reply_wait)
             .saturating_add(Duration::from_secs(1));
-        self.call_within(deadline, |client, wait| async move {
+        self.call_within(deadline, |client, wait, unsent| async move {
             let link = client.clone();
             tokio::select! {
                 biased;
@@ -886,6 +890,7 @@ impl HubSession {
                     crate::RequestContextOptions::default(),
                     deadline.map(Instant::into),
                     wait,
+                    unsent,
                 ) => reply,
                 // The answer comes over the link the question went out on, or
                 // not at all. Not asked again: the hub may have heard it.
@@ -1299,7 +1304,7 @@ mod tests {
             runner
                 .call_within(
                     Some(Instant::now() + Duration::from_secs(12)),
-                    |_, _| async move {
+                    |_, _, _| async move {
                         admitted.notify_one();
                         std::future::pending::<Result<()>>().await
                     },
@@ -1360,7 +1365,7 @@ mod tests {
             HubSession::new(|| async { Ok(client()) }, HubSessionPolicy::default()).unwrap();
         session.call(|_| async { Ok(()) }).await.unwrap();
         let asked: Result<()> = session
-            .call_within(Some(Instant::now()), |_, _| async {
+            .call_within(Some(Instant::now()), |_, _, _| async {
                 Err(ThalovantError::Timeout("asked too late".into()))
             })
             .await;
