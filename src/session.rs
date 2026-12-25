@@ -1,4 +1,5 @@
 //! Managed hub connections with explicit host scheduling and no ambiguous replay.
+use crate::moves::Moves;
 use crate::question::{not_back_in_time, worth_waiting_for, QuestionWait, Unsent};
 use crate::transport::TransportConnectionPhase;
 use crate::{AskOptions, Client, Context, Data, Event, Identity, Reply, Result, ThalovantError};
@@ -171,6 +172,22 @@ impl LinkSupervisor {
         self.wait = self.policy.next_wait(self.wait);
         LinkDecision::Retry { wait }
     }
+
+    /// The computer moved: the ladder counted failures of another network.
+    /// The refusal clock goes on, for a refusal is the hub's own word.
+    fn moved(&mut self) {
+        self.wait = self.policy.retry;
+    }
+}
+
+/// A refusal, or a request handled with nothing to say: either one is the hub
+/// answering, which proves a live, authenticated session.
+fn hub_answered(error: &ThalovantError) -> bool {
+    error.is_no_reply()
+        || matches!(
+            error,
+            ThalovantError::Runtime(_) | ThalovantError::PolicyDenied { .. }
+        )
 }
 
 pub async fn alive(client: &Client) -> bool {
@@ -301,6 +318,9 @@ struct Retry {
     wait: Duration,
 }
 struct Inner {
+    /// The client in `held`, for what must not wait for the operation that
+    /// holds it.
+    current: StateMutex<Option<Client>>,
     connect: Box<dyn Fn() -> ConnectFuture + Send + Sync>,
     policy: HubSessionPolicy,
     held: Mutex<Held>,
@@ -369,12 +389,15 @@ impl Inner {
 pub struct HubSession {
     inner: Arc<Inner>,
 }
-/// A session that does not keep it open: what a handler the session holds
-/// keeps of it.
+/// A session without keeping it open ([`HubSession::downgrade`]): what a
+/// handler registered with [`HubSession::on`] keeps of its own session. One
+/// that keeps the session itself keeps it, and its link, until
+/// [`HubSession::close`].
 #[derive(Clone)]
-pub(crate) struct WeakHubSession(Weak<Inner>);
+pub struct WeakHubSession(Weak<Inner>);
 impl WeakHubSession {
-    pub(crate) fn upgrade(&self) -> Option<HubSession> {
+    /// The session, unless every handle to it is gone.
+    pub fn upgrade(&self) -> Option<HubSession> {
         self.0.upgrade().map(|inner| HubSession { inner })
     }
 }
@@ -388,6 +411,7 @@ impl HubSession {
         let (sender, _) = broadcast::channel(256);
         Ok(Self {
             inner: Arc::new(Inner {
+                current: StateMutex::new(None),
                 connect: Box::new(move || Box::pin(connect())),
                 policy,
                 held: Mutex::new(Held {
@@ -463,7 +487,8 @@ impl HubSession {
     pub fn refusal_grace(&self) -> Duration {
         self.inner.link.lock().unwrap().refusal_grace
     }
-    pub(crate) fn downgrade(&self) -> WeakHubSession {
+    /// A handle that does not keep the session open, for its own handlers.
+    pub fn downgrade(&self) -> WeakHubSession {
         WeakHubSession(Arc::downgrade(&self.inner))
     }
     /// Call `handler` with every event of `event_type` that arrives, on the
@@ -567,6 +592,7 @@ impl HubSession {
         if let Some(relay) = held.relay.take() {
             relay.abort()
         }
+        *self.inner.current.lock().unwrap() = None;
         if let Some(client) = held.client.take() {
             if self.inner.has_client.swap(false, Ordering::AcqRel) {
                 self.inner.announce(false);
@@ -664,6 +690,7 @@ impl HubSession {
             }
         }));
         held.client = Some(client.clone());
+        *self.inner.current.lock().unwrap() = Some(client.clone());
         self.inner.link_proven.store(true, Ordering::Release);
         {
             let mut retry = self.inner.retry.lock().unwrap();
@@ -849,15 +876,8 @@ impl HubSession {
         } else {
             operation(client, wait, unsent.clone()).await
         };
-        // A refusal, or a request handled with nothing to say: either one is
-        // the hub answering, which proves a live, authenticated session.
-        if result.as_ref().is_err_and(|error| {
-            !(error.is_no_reply()
-                || matches!(
-                    error,
-                    ThalovantError::Runtime(_) | ThalovantError::PolicyDenied { .. }
-                ))
-        }) && !(unsent.noted() && alive_now(&link).await)
+        if result.as_ref().is_err_and(|error| !hub_answered(error))
+            && !(unsent.noted() && alive_now(&link).await)
         {
             let dropping = self.drop_client(&mut held);
             match question_deadline {
@@ -914,7 +934,27 @@ impl HubSession {
     }
     /// Answer a message the hub sent, back along the route it came; see
     /// [`Client::reply`].
+    ///
+    /// Not held up by a question of this session: what the hub asks meanwhile
+    /// can be part of the answer.
     pub async fn reply(&self, event: &Event, msg_type: &str, data: Data) -> Result<()> {
+        let current = self.inner.current.lock().unwrap().clone();
+        if let Some(client) = current {
+            if !self.inner.closed.load(Ordering::Acquire) && alive_now(&client).await {
+                let result = client.reply(event, msg_type, data).await;
+                if result.as_ref().is_err_and(|error| !hub_answered(error)) {
+                    // A question that holds the session looks after its link.
+                    if let Ok(mut held) = self.inner.held.try_lock() {
+                        if let Some(held_now) = &held.client {
+                            if !alive(held_now).await {
+                                self.drop_client(&mut held).await?;
+                            }
+                        }
+                    }
+                }
+                return result;
+            }
+        }
         self.call(|client| async move { client.reply(event, msg_type, data).await })
             .await
     }
@@ -943,7 +983,11 @@ impl HubSession {
     /// what to do after every attempt. A held link is watched: a drop is
     /// noticed as it happens (and the link is also looked at every
     /// `policy.probe`), and is dialled again at once. After a failed attempt
-    /// it waits out the retry ladder (10 s doubling to 120 s by default). A
+    /// it waits out the retry ladder (10 s doubling to 120 s by default).
+    ///
+    /// When the computer has slept or changed network, a held link is replaced
+    /// without waiting for its ping to go unanswered, but not under a question;
+    /// and with no link, it dials at once and starts the ladder afresh. A
     /// hub refusing the credentials is retried the same way until the
     /// refusals have lasted the refusal grace ([`DEFAULT_REFUSAL_GRACE`]): a
     /// new connection is refused until its hub admits it. Then this returns
@@ -958,6 +1002,9 @@ impl HubSession {
     /// [`ThalovantError::UnsupportedProtocol`]) ends it at once with that
     /// error; everything else is retried.
     pub async fn run(&self) -> Result<()> {
+        self.run_watching(Moves::new()).await
+    }
+    async fn run_watching(&self, mut moves: Moves) -> Result<()> {
         let origin = tokio::time::Instant::now();
         let mut supervisor = LinkSupervisor::new(self.inner.policy, self.refusal_grace());
         loop {
@@ -967,20 +1014,26 @@ impl HubSession {
             if self.inner.closed.load(Ordering::Acquire) {
                 return Ok(());
             }
-            let held = self.inner.held.lock().await.client.clone();
+            let (held, watched) = {
+                let held = self.inner.held.lock().await;
+                (held.client.clone(), self.generation())
+            };
             if let Some(client) = held {
                 if alive(&client).await {
-                    tokio::select! {
-                        _ = client.transport.stopped() => {}
-                        _ = tokio::time::sleep(self.inner.policy.probe) => {}
-                        _ = &mut woken => {}
-                    }
+                    let moved = tokio::select! {
+                        _ = client.transport.stopped() => false,
+                        _ = tokio::time::sleep(self.inner.policy.probe) => false,
+                        _ = &mut woken => false,
+                        () = moves.moved() => true,
+                    } || moves.slept_meanwhile();
                     if self.inner.closed.load(Ordering::Acquire) {
                         return Ok(());
                     }
                     let mut held = self.inner.held.lock().await;
                     if let Some(current) = &held.client {
-                        if !alive(current).await {
+                        // A question may have replaced the link meanwhile.
+                        let left_behind = moved && self.generation() == watched;
+                        if left_behind || !alive(current).await {
                             // A cleanup that fails is retried by the next
                             // attempt, which reports it.
                             let _ = self.drop_client(&mut held).await;
@@ -991,6 +1044,7 @@ impl HubSession {
                     continue;
                 }
             }
+            moves.settle();
             let decision = match self.connect().await {
                 Ok(()) => {
                     supervisor.after(LinkOutcome::Up, origin.elapsed());
@@ -1025,10 +1079,19 @@ impl HubSession {
                 _ => Duration::ZERO,
             };
             tokio::select! {
-                _ = tokio::time::sleep(wait) => {}
+                _ = tokio::time::sleep(wait) => {
+                    if moves.slept_meanwhile() {
+                        supervisor.moved();
+                    }
+                }
                 _ = &mut woken => {}
+                () = moves.moved() => supervisor.moved(),
             }
         }
+    }
+    /// Which link this is: another number after every change of it.
+    fn generation(&self) -> u64 {
+        self.inner.events.lock().unwrap().generation
     }
     /// Terminal close retains responsibility for a failed cleanup; retry close.
     ///
@@ -1812,6 +1875,198 @@ mod tests {
         session.close().await.unwrap();
         running.await.unwrap().unwrap();
         assert_eq!(*states.lock().unwrap(), [true, false, true, false]);
+    }
+
+    type Place = Arc<StateMutex<crate::moves::Addresses>>;
+
+    /// A computer that moves when the test says so.
+    fn moving() -> (Moves, Place) {
+        let place: Place = Arc::new(StateMutex::new((None, None)));
+        let seen = place.clone();
+        let look = move || *seen.lock().unwrap();
+        (Moves::looking(look, std::time::SystemTime::now), place)
+    }
+
+    fn go_to(place: &Place, address: &str) {
+        *place.lock().unwrap() = (Some(address.parse().unwrap()), None);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn run_replaces_a_link_the_computer_moved_away_from() {
+        let (session, built) = building(vec![None]);
+        let (moves, place) = moving();
+        let running = tokio::spawn({
+            let session = session.clone();
+            async move { session.run_watching(moves).await }
+        });
+        eventually("the link came up", || session.held()).await;
+        let first = built.lock().unwrap()[0].clone();
+        assert!(alive(&first).await);
+
+        go_to(&place, "198.51.100.7");
+        let moved = tokio::time::Instant::now();
+        eventually("a new link came up", || {
+            built.lock().unwrap().len() == 2 && session.held()
+        })
+        .await;
+        // Not at the next probe, a minute later.
+        assert!(moved.elapsed() < Duration::from_secs(5));
+        assert!(!alive(&first).await);
+
+        // Once per move.
+        tokio::time::sleep(Duration::from_secs(200)).await;
+        assert_eq!(built.lock().unwrap().len(), 2);
+        session.close().await.unwrap();
+        running.await.unwrap().unwrap();
+    }
+
+    /// After a sleep the probe is due together with the look for a sleep: the
+    /// one that comes first must not hide the other.
+    #[tokio::test(start_paused = true)]
+    async fn run_replaces_a_link_the_computer_slept_on() {
+        let wall = Arc::new(StateMutex::new(std::time::SystemTime::UNIX_EPOCH));
+        let built = Arc::new(AtomicUsize::new(0));
+        let count = built.clone();
+        let factory = move || {
+            count.fetch_add(1, Ordering::SeqCst);
+            std::future::ready(Ok(wss_client()))
+        };
+        // Looks end after 2 and 4 seconds, the probe after 3.
+        let policy = HubSessionPolicy {
+            probe: Duration::from_secs(3),
+            ..Default::default()
+        };
+        let session = HubSession::new(factory, policy)
+            .unwrap()
+            .with_settle_window(Duration::ZERO);
+        let clock = wall.clone();
+        let moves = Moves::looking(|| (None, None), move || *clock.lock().unwrap());
+        let running = tokio::spawn({
+            let session = session.clone();
+            async move { session.run_watching(moves).await }
+        });
+        tokio::time::sleep(Duration::from_millis(2500)).await;
+        assert_eq!(built.load(Ordering::SeqCst), 1);
+        *wall.lock().unwrap() += Duration::from_secs(3600);
+        tokio::time::sleep(Duration::from_millis(1000)).await;
+        assert_eq!(built.load(Ordering::SeqCst), 2);
+        // Once per sleep.
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        assert_eq!(built.load(Ordering::SeqCst), 2);
+        session.close().await.unwrap();
+        running.await.unwrap().unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_move_does_not_take_the_link_from_under_a_question() {
+        let (session, built) = building(vec![None]);
+        let (moves, place) = moving();
+        let running = tokio::spawn({
+            let session = session.clone();
+            async move { session.run_watching(moves).await }
+        });
+        eventually("the link came up", || session.held()).await;
+        let (answer, answered) = tokio::sync::oneshot::channel::<()>();
+        let asking = tokio::spawn({
+            let session = session.clone();
+            async move {
+                let wait = |_| async {
+                    answered.await.unwrap();
+                    Ok(())
+                };
+                session.call(wait).await
+            }
+        });
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        go_to(&place, "198.51.100.7");
+        tokio::time::sleep(Duration::from_secs(30)).await;
+        assert_eq!(built.lock().unwrap().len(), 1);
+        assert!(session.held());
+
+        answer.send(()).unwrap();
+        asking.await.unwrap().unwrap();
+        eventually("then the link is replaced", || {
+            built.lock().unwrap().len() == 2
+        })
+        .await;
+        session.close().await.unwrap();
+        running.await.unwrap().unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_new_network_is_tried_at_once_and_from_the_first_step() {
+        let tries = Arc::new(StateMutex::new(Vec::new()));
+        let seen = tries.clone();
+        let session = HubSession::new(
+            move || {
+                seen.lock().unwrap().push(tokio::time::Instant::now());
+                async { Err(ThalovantError::Connection("no way out".into())) }
+            },
+            HubSessionPolicy::default(),
+        )
+        .unwrap();
+        let (moves, place) = moving();
+        let running = tokio::spawn({
+            let session = session.clone();
+            async move { session.run_watching(moves).await }
+        });
+        // 0, 10, 30, 70, 150 s: the next step is two minutes.
+        tokio::time::sleep(Duration::from_secs(160)).await;
+        assert_eq!(tries.lock().unwrap().len(), 5);
+        go_to(&place, "198.51.100.7");
+        let moved = tokio::time::Instant::now();
+        tokio::time::sleep(Duration::from_secs(15)).await;
+        let after: Vec<u64> = tries.lock().unwrap()[5..]
+            .iter()
+            .map(|at| at.duration_since(moved).as_secs())
+            .collect();
+        assert_eq!(after.len(), 2, "{after:?}");
+        assert!(after[0] <= 2 && after[1] - after[0] == 10, "{after:?}");
+        session.close().await.unwrap();
+        running.await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_weak_handle_in_a_handler_does_not_keep_the_session() {
+        let (session, _built) = building(vec![None]);
+        let weak = session.downgrade();
+        let kept = weak.clone();
+        session
+            .on("ask", move |_| {
+                let session = kept.upgrade();
+                async move { drop(session) }
+            })
+            .unwrap();
+        assert!(weak.upgrade().is_some());
+        drop(session);
+        assert!(weak.upgrade().is_none());
+    }
+
+    /// The hub may need this very reply to answer the question.
+    #[tokio::test(start_paused = true)]
+    async fn a_reply_does_not_wait_for_the_question_that_holds_the_session() {
+        let (session, _built) = building(vec![None]);
+        session.connect().await.unwrap();
+        let asking = tokio::spawn({
+            let session = session.clone();
+            async move { session.call(|_| std::future::pending::<Result<()>>()).await }
+        });
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        let replied = tokio::time::timeout(
+            Duration::from_secs(5),
+            session.reply(&event("ask", 1), "ask.response", Data::new()),
+        )
+        .await;
+        // This client has no wire, so the reply itself fails, but at once.
+        assert!(replied.is_ok(), "the reply waited for the question");
+        assert!(!asking.is_finished());
+        assert!(session.held());
+        asking.abort();
+        let _ = asking.await;
+        session.close().await.unwrap();
+        let late = event("ask", 2);
+        let closed = session.reply(&late, "ask.response", Data::new());
+        assert!(closed.await.is_err());
     }
 
     #[tokio::test]
