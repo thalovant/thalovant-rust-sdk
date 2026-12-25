@@ -1,3 +1,11 @@
+## 2026-12-25: a send is judged by the session that carried it
+
+Changed: `src/transport.rs` (`Carried`, `carried`, `ConnectionControl::write_begins`, `send_detached`), `src/client.rs` (`Client::publish`), four tests in `src/transport_sent_tests.rs`, the evidence hashes and the description of `publish` in `contracts/sdk-parity.json`, CHANGELOG, AUDIT. Why: the automated review of #119 pointed out that the verdict was taken before the write, so a send whose write waited through a drop and a redial was judged by a session that had not carried it. #119 listed it as open; it is fixed here.
+
+Verification: the three redial tests fail on `main` (79abfdc) and pass here; a fourth keeps a caller's close on the same link quiet; `cargo fmt --check` and `cargo clippy --all-targets --all-features -- -D warnings`; the whole suite runs in CI (results in the PR). The race between two free-running tasks was not reproduced: the tests redial inside the write. Not tried against a real hub.
+
+Transparency Report: AI model Claude Opus 5.6 (Claude Code). Actions: implementation, tests and these notes. Oversight: task set by the owner; CI on the PR; no line-by-line human review.
+
 ## 2026-12-24: a send that returns means the hub holds the session
 
 Changed: `src/transport.rs` (`LinkVerdict`, `ConnectionControl::begin_session` and `link_down`, `RuntimeTransport::verdict` and `held`, `WssTransport::next_judged`, the close classification in the WSS reader), `src/client.rs` (`Client::publish`, `emit`, `healthcheck`), `src/hive.rs` (`send_hive`), new tests in `src/transport_sent_tests.rs` (hooked from `src/transport_noise_tests.rs`, whose fake hub now derives the test key once), the evidence hashes and the Python reference digest `afabee10879a` in `contracts/sdk-parity.json`, CHANGELOG, README, FAQ, QUICK_FACTS, AUDIT, SUGGESTIONS. Why: a send made right after connecting returned `Ok` on a link the hub then closed because it had pinned another client key; the event was lost and nothing said so. Fixed first in the Python SDK (thalovant-python-sdk #134), ported from its porting brief.

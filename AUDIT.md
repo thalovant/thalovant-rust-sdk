@@ -1,5 +1,9 @@
 # Audit
 
+## 2026-12-25: fixed, a send was judged by a session that had not carried it
+
+`Client::publish` (`src/client.rs`) took hold of the session's `LinkVerdict` before the write. The write runs on a task of its own (`send_detached`, `src/transport.rs`) and waits for the send path, so a drop and a redial by another task could put the frame on a newer session. The send then returned `Ok` from the older session's verdict on a link the hub had refused, or a connection error for a frame the hub had. `ConnectionControl::write_begins` now notes the session under the noise lock, as the first bytes go out, and `publish` asks that one. Tests: `a_send_carried_by_a_refused_session_is_not_sent_though_the_one_before_was_held`, `a_send_carried_by_a_held_session_is_sent_though_the_one_before_ended`, `a_close_before_the_write_does_not_hide_a_drop_after_it` (`src/transport_sent_tests.rs`). They redial inside the write; the race between two free-running tasks was not reproduced.
+
 ## 2026-12-24: fixed, a send was reported as sent on a link the hub then refused
 
 `Client::emit` (`src/client.rs`) and every send built on it returned `Ok` once the frame was written, and `Client::healthcheck` read a link as up once this side had finished the handshake. After XX the hub's verdict on the client's key comes after that, as a close. `REFUSAL_SETTLE` only classified a close; nothing waited for it. Now `Client::publish` holds the session's `LinkVerdict` (`src/transport.rs`) across the write and waits for it; tests in `src/transport_sent_tests.rs` (`emit_on_a_link_the_hub_refuses_is_the_refusal` and one per send, `healthcheck_on_a_link_the_hub_refuses_is_not_healthy_and_says_why`, `a_close_on_the_socket_while_the_runtime_is_held_is_still_the_refusal`).
@@ -9,7 +13,6 @@ Still open:
 - A refusal later than 750 ms after the handshake, and a hub that takes an event and drops it, look like success. By design: only an answer proves more (`ask`).
 - `Client::healthcheck` returns a `TransportHealth`, not a `Result`, so a refusal is its `last_error` text and not a typed error (`SUGGESTIONS.md`).
 - Over HTTPS a send answered 401 or 403 fails with `is_hub_refused()`, never with `is_client_key_rejected()`: nothing there says how long ago the handshake was (`HttpTransport::send_message_inner`).
-- The verdict is taken before the write. If another task redials between the two, the frame goes out on the newer session and the send reports the older one's end as a connection error, though the frame may have arrived.
 - A reader held behind another task's slow write for more than 10 s makes a waiting send fail with "the hub did not confirm the session in time" (`VERDICT_WAIT_LIMIT`), though its frame was written.
 
 ## 2026-12-23: fixed, a WSS link that went silent looked up until something was sent

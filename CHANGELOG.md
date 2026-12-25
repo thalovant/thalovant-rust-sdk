@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.19.18 — Unreleased
+
+- **A send is judged by the connection that carried it.** Since 0.19.17 a send took the hub's verdict on the session that was current just before the write. If the link dropped and another task connected again while the write waited for its turn, the frame went out on the new session and the old one was asked: a refused message could be reported as sent, and one the hub had received as a connection error. The write now says which session carried it (`carried` and `ConnectionControl::write_begins` in `src/transport.rs`, `Client::publish` in `src/client.rs`), over WSS, HTTPS and MQTT. In the same case, closing the client before the frame went out no longer hides a drop after it. No signature or timing changed. Found by the automated review of #119. Tests: `src/transport_sent_tests.rs`.
+
 ## 0.19.17 — Unreleased
 
 Read first: the first send, and the first `Client::healthcheck()`, on a WebSocket link just opened with an XX handshake now take up to 750 ms longer when the hub stays silent. Nothing else is slower. `Ok` proves the hub kept the connection, not that it acted on the message. A refusal that arrives later than 750 ms after the handshake is still not seen, and MQTT can tell nothing more than before.
