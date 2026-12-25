@@ -52,7 +52,7 @@
       "tests": {
         "src/control/browser_login_tests.rs": "56ef0fce372f79a843f6c8d6ce4d47485d05a5e2b36d3e1f6ac75d8a4a0fce73",
         "src/loopback_tests.rs": "d14473f3013f62c788edac2cbcc294db5d1eac9b5cbd3de844d180af8cadfda3",
-        "tests/browser_login.rs": "9435a7f107455f8dc35e6e4f9e5e2c1291b7acda809a184e315520afdb779a26",
+        "tests/browser_login.rs": "d22fcf5a8b675ca5d16985391e8b102b4aa06c62a5179e25e858c86a5a295949",
         "tests/common/mod.rs": "e62cde792aae5b0ada0f08f5e3c00b15d4fbcf46afc16fc5db15721c63f3898c",
         "tests/conformance/browser-login-vectors.json": "b0c73f808c4f26328c27dd4d04eebfbbc3e7c0c81b8d63a666f63737d0259e73"
       },
