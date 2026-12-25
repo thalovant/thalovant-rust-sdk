@@ -347,7 +347,9 @@ impl ControlPlane {
             .await?;
         if status == reqwest::StatusCode::NOT_FOUND {
             let problem = match serde_json::from_str::<Value>(&body) {
-                Ok(Value::Object(map)) => Some(Box::new(ApiProblem::from(map))),
+                Ok(Value::Object(map)) => Some(Box::new(
+                    ApiProblem::from(map).with_header_wait(header_wait),
+                )),
                 _ => None,
             };
             return Err(ThalovantError::ApiResponse {
