@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.19.19 — Unreleased
+
+Read first: a `HubSession` now drops the future of your connection factory when the session is closed, or when the question that started it runs out of time. The built-in factories clean up after themselves; one of your own must be safe to cancel, as `HubSession` already asked.
+
+- **`HubSession::ask` never lasts longer than the timeout you give it.** Making the first connection, replacing a dead one and taking down a link after a failure could each add seconds. A question whose time ran out before it was sent no longer takes the session's link down (`HubSession::ensure_for_question` and `call_within` in `src/session.rs`).
+- **`HubSession::close()` no longer waits for a connection attempt that hangs.** It ends it.
+- **A question waits for a dropped link once, for 6 seconds.** The session and the client each had a window of their own, so a question could go out up to 12 seconds after it was asked. It is also checked again just before its first byte: one that waited for its turn past the window is not written, and the session keeps the link it did not use.
+- **A question that times out, or is given up, behind another message is withdrawn.** It is never written, and the session keeps its link. When only the 6 seconds ended, the error is a connection error.
+- **Another message going out no longer counts as the question having gone out.** The question then failed though nothing of it was written, instead of waiting for the link.
+- **A wait that ends in vain no longer hides a link that came up meanwhile,** and one overtaken by `close()` no longer takes down a connection another task made since.
+- **`https://hub.example.com:443` means port 443 again.** Since 0.19.11 a port that is the scheme's own (443 for `https`, 80 for `http`) was read as no port, and 5679 was used. Real sign-ins name their port in `default_port` and were not affected.
+- **Redaction cuts `user:password@` and nothing else.** Credentials behind a leading control character are cut, and tabs and line breaks around them stay. With a scheme other than `http`, `https`, `ws`, `wss`, `ftp` and `file`, only exactly two slashes start a host: `mqtt:/alice@example.com`, `mqtt:///topic@name` and `C:\Users\zoe@corp` stay as written. The `Debug` of `SelectedHubEndpoint`, and so of a `BootstrapIdentityResult`, shows no credentials.
+- **A blank port hides no other.** The port is the first of `default_port`, `defaultPort`, `port` and `hub_http_port` that is not null, empty or spaces; all blank gives 5679. A value that is no port is still refused. A blank `THALOVANT_HUB_HTTP_PORT` no longer hides `THALOVANT_DEFAULT_PORT`.
+- No signature changed. Found by the automated review of #108, #111, #112, #113, #116. Same rules as thalovant-python-sdk #135. Tests: `src/session.rs`, `src/transport_noise_tests.rs`, `src/protocols.rs`, `src/identity.rs`.
+
 ## 0.19.18 — Unreleased
 
 - **A send is judged by the connection that carried it.** Since 0.19.17 a send took the hub's verdict on the session that was current just before the write. If the link dropped and another task connected again while the write waited for its turn, the frame went out on the new session and the old one was asked: a refused message could be reported as sent, and one the hub had received as a connection error. The write now says which session carried it (`carried` and `ConnectionControl::write_begins` in `src/transport.rs`, `Client::publish` in `src/client.rs`), over WSS, HTTPS and MQTT. In the same case, closing the client before the frame went out no longer hides a drop after it. No signature or timing changed. Found by the automated review of #119. Tests: `src/transport_sent_tests.rs`.

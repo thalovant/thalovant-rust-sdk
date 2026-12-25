@@ -238,7 +238,8 @@ impl Identity {
             ("SITE_ID", "site_id"),
             ("DEFAULT_MASTER", "default_master"),
             ("HUB_HTTP_HOST", "default_master"),
-            ("DEFAULT_PORT", "default_port"),
+            // The other spelling, so that a blank HUB_HTTP_PORT does not hide it.
+            ("DEFAULT_PORT", "defaultPort"),
             ("HUB_HTTP_PORT", "default_port"),
             ("DEFAULT_PATH", "default_path"),
             ("HUB_HTTP_PATH", "default_path"),
@@ -486,12 +487,15 @@ fn optional_string(
 }
 
 fn optional_port(object: &Map<String, Value>, key: &str, aliases: &[&str]) -> Result<Option<u16>> {
-    let Some(raw) = optional_string(object, key, aliases)? else {
-        return Ok(None);
-    };
-    raw.parse::<u16>()
-        .map(Some)
-        .map_err(|_| ThalovantError::InvalidIdentity(format!("invalid default_port: {raw}")))
+    // The first that is not blank: a blank one hides no other.
+    for name in std::iter::once(key).chain(aliases.iter().copied()) {
+        if let Some(raw) = optional_string(object, name, &[])? {
+            return raw.parse::<u16>().map(Some).map_err(|_| {
+                ThalovantError::InvalidIdentity(format!("invalid default_port: {raw}"))
+            });
+        }
+    }
+    Ok(None)
 }
 
 fn optional_bool(object: &Map<String, Value>, key: &str) -> Option<bool> {
@@ -545,6 +549,100 @@ mod tests {
                 "{name}"
             );
         }
+    }
+
+    #[test]
+    fn a_blank_port_hides_no_other_and_an_invalid_one_is_refused() {
+        let base = serde_json::json!({
+            "key": "key", "password": "password", "site": "site", "host": "http://hub.local"
+        });
+        let port = |fields: Value| {
+            let mut value = base.clone();
+            for (name, field) in fields.as_object().unwrap() {
+                value[name] = field.clone();
+            }
+            Identity::from_value(value).map(|identity| identity.default_port)
+        };
+        for (fields, expected) in [
+            (json!({"defaultPort": "", "port": 5681}), 5681),
+            (json!({"default_port": "", "defaultPort": 5681}), 5681),
+            (json!({"defaultPort": null, "port": 5681}), 5681),
+            (json!({"defaultPort": "  ", "port": 5681}), 5681),
+            (json!({"port": "\t", "hub_http_port": " 5681 "}), 5681),
+            (json!({"defaultPort": "  "}), 5679),
+        ] {
+            assert_eq!(port(fields.clone()).unwrap(), expected, "{fields}");
+        }
+        let names = ["default_port", "defaultPort", "port", "hub_http_port"];
+        for blank in [json!(null), json!(""), json!("  "), json!("\t")] {
+            let all: Map<String, Value> = names
+                .map(|name| (name.to_string(), blank.clone()))
+                .into_iter()
+                .collect();
+            assert_eq!(port(Value::Object(all)).unwrap(), 5679, "{blank}");
+        }
+        for invalid in [json!("nope"), json!("56 81"), json!([]), json!({})] {
+            for name in names {
+                let mut fields = json!({"hub_http_port": 5681});
+                fields[name] = invalid.clone();
+                assert!(
+                    matches!(port(fields), Err(ThalovantError::InvalidIdentity(_))),
+                    "{name}: {invalid}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_blank_port_variable_does_not_hide_the_other() {
+        let prefix = format!("BLANK_PORT_{}_", std::process::id());
+        for (name, value) in [
+            ("ACCESS_KEY", "key"),
+            ("PASSWORD", "password"),
+            ("SITE_ID", "site"),
+            ("DEFAULT_MASTER", "http://hub.local"),
+            ("DEFAULT_PORT", "5681"),
+            ("HUB_HTTP_PORT", ""),
+        ] {
+            env::set_var(format!("{prefix}{name}"), value);
+        }
+        let port = || Identity::from_env_prefix(&prefix).unwrap().default_port;
+        assert_eq!(port(), 5681);
+        env::set_var(format!("{prefix}HUB_HTTP_PORT"), "5682");
+        assert_eq!(port(), 5682);
+    }
+
+    /// Only the printed form changes: the values are kept for the caller.
+    #[test]
+    fn printing_a_bootstrap_result_shows_no_url_userinfo() {
+        let leaked = "wss://zoe.berube:synthetic-pass@hub.example.invalid:8443/hive";
+        let selected = SelectedHubEndpoint {
+            protocol: HubProtocol::Wss,
+            endpoint: leaked.to_string(),
+        };
+        let result = BootstrapIdentityResult {
+            identity: Identity::from_value(json!({
+                "key": "key", "password": "password", "site": "site", "host": leaked
+            }))
+            .unwrap(),
+            hub: json!({"endpoints": {"wss": leaked, "list": [leaked]}}),
+            client: json!({"id": "client-1", "status": {"url": leaked}}),
+            endpoint: Some(selected.clone()),
+        };
+        for text in [
+            format!("{result:?}"),
+            format!("{result:#?}"),
+            format!("{selected:?}"),
+        ] {
+            assert!(!text.contains("synthetic-pass"), "{text}");
+            assert!(!text.contains("zoe.berube"), "{text}");
+            assert!(
+                text.contains("wss://hub.example.invalid:8443/hive"),
+                "{text}"
+            );
+        }
+        assert_eq!(selected.endpoint, leaked);
+        assert_eq!(result.hub["endpoints"]["wss"], leaked);
     }
 
     use super::*;

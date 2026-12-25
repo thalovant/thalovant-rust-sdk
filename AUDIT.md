@@ -1,5 +1,14 @@
 # Audit
 
+## 2026-12-25: fixed, a session's question could outlast its timeout
+
+`HubSession::call_within` (`src/session.rs`) put only the wait for the session under the question's deadline; the first connection and the cleanup after a failure were not, and `HubSession::close` waited for an attempt under way (left open on 2026-12-17). The recovery window was opened twice, by the session and by the client. All of it is one deadline and one window now. Tests: `an_attempt_that_hangs_bounds_neither_a_question_nor_close`, `a_question_out_of_time_before_it_is_sent_keeps_the_link` (`src/session.rs`), `a_session_question_has_one_window_for_both_layers`, `the_cleanup_after_a_question_stays_inside_its_time`, `a_question_is_not_written_after_its_window`, `a_question_too_late_for_its_turn_keeps_the_session_link`, `a_question_out_of_time_in_line_is_withdrawn_and_keeps_the_link`, `a_client_that_reconnected_in_the_window_stays_proven`, `another_send_does_not_count_as_the_question_having_gone_out` (`src/transport_noise_tests.rs`).
+
+Still open:
+
+- `HubSession::emit`, `reply` and `connect` have no deadline: they wait for whoever holds the session, a question included.
+- Only whole messages count as heard on WSS (entry of 2026-12-23): a hub message that takes more than 30 s to arrive drops the link, which is then made again. Reading progress inside a frame would need a layer under the WebSocket library, for links slower than about 2 KB/s.
+
 ## 2026-12-25: fixed, a send was judged by a session that had not carried it
 
 `Client::publish` (`src/client.rs`) took hold of the session's `LinkVerdict` before the write. The write runs on a task of its own (`send_detached`, `src/transport.rs`) and waits for the send path, so a drop and a redial by another task could put the frame on a newer session. The send then returned `Ok` from the older session's verdict on a link the hub had refused, or a connection error for a frame the hub had. `ConnectionControl::write_begins` now notes the session under the noise lock, as the first bytes go out, and `publish` asks that one. Tests: `a_send_carried_by_a_refused_session_is_not_sent_though_the_one_before_was_held`, `a_send_carried_by_a_held_session_is_sent_though_the_one_before_ended`, `a_close_before_the_write_does_not_hide_a_drop_after_it` (`src/transport_sent_tests.rs`). They redial inside the write; the race between two free-running tasks was not reproduced.

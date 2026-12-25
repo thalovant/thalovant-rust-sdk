@@ -12,6 +12,7 @@ use crate::{
         load_or_create_noise_key, noise_state_dir, pin_hub_key, save_cached_psk,
     },
     protocols::HubProtocol,
+    question::Unsent,
     tls::ensure_rustls_provider,
     wire::decode_hive_binary_frame,
 };
@@ -26,7 +27,7 @@ use serde_json::{json, Map, Value};
 use std::{
     path::{Path, PathBuf},
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU8, Ordering},
         Arc,
     },
     time::{Duration, SystemTime},
@@ -126,12 +127,12 @@ struct ConnectionControl {
     untracked_sends: std::sync::Mutex<std::collections::VecDeque<std::time::Instant>>,
     gate: Mutex<()>,
     generation: std::sync::atomic::AtomicU64,
-    /// Counted up as a message is about to be written: a send that failed
-    /// with this unmoved wrote nothing (see `crate::question`).
-    writes_begun: std::sync::atomic::AtomicU64,
-    /// This client has had a ready link since it was last closed and since a
+    /// The last time this client was seen to have a ready link, as a number
+    /// from `proofs`; 0 when it was not since it was last closed and since a
     /// question last waited a whole window in vain.
-    link_proven: AtomicBool,
+    link_proven: std::sync::atomic::AtomicU64,
+    /// How many times a ready link was seen.
+    proofs: std::sync::atomic::AtomicU64,
     /// How many times the client has been closed; a change ends a question's wait.
     closes: std::sync::atomic::AtomicU64,
     cancelled: AtomicBool,
@@ -328,13 +329,18 @@ impl ConnectionControl {
     /// next session begins, so the session last opened is the one that
     /// carries them: tell the send that waits on its verdict ([`Carrier`]).
     fn write_begins(&self) {
-        self.writes_begun.fetch_add(1, Ordering::AcqRel);
         let _ = CARRIER.try_with(|carrier| {
-            let _ = carrier.set(Carried {
+            let _ = carrier.carried.set(Carried {
                 session: self.verdict(),
                 closes: self.closes.load(Ordering::Acquire),
             });
         });
+    }
+
+    /// A ready link was seen just now.
+    fn link_is_proven(&self) {
+        let proof = self.proofs.fetch_add(1, Ordering::AcqRel) + 1;
+        self.link_proven.store(proof, Ordering::Release);
     }
 
     /// The link is down: the session last opened is over, and whoever waits
@@ -656,16 +662,20 @@ impl RuntimeTransport {
         self.connect_with_timeout(Duration::from_secs(20)).await
     }
 
-    pub(crate) fn writes_begun(&self) -> u64 {
-        self.control().writes_begun.load(Ordering::Acquire)
-    }
-
-    pub(crate) fn link_proven(&self) -> bool {
+    /// The last proof of a link this client had, or 0.
+    pub(crate) fn link_proven(&self) -> u64 {
         self.control().link_proven.load(Ordering::Acquire)
     }
 
-    pub(crate) fn set_link_proven(&self, proven: bool) {
-        self.control().link_proven.store(proven, Ordering::Release);
+    /// A wait that began with `proof` ended in vain. A link proven since then
+    /// stays proven: an older wait knows nothing about it.
+    pub(crate) fn link_not_back_since(&self, proof: u64) {
+        let _ = self.control().link_proven.compare_exchange(
+            proof,
+            0,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        );
     }
 
     pub(crate) fn closes(&self) -> u64 {
@@ -674,7 +684,7 @@ impl RuntimeTransport {
 
     pub(crate) fn note_close(&self) {
         self.control().closes.fetch_add(1, Ordering::AcqRel);
-        self.set_link_proven(false);
+        self.control().link_proven.store(0, Ordering::Release);
     }
 
     fn control(&self) -> &ConnectionControl {
@@ -688,6 +698,21 @@ impl RuntimeTransport {
     /// Join an authenticated connection within one deadline. Only the caller
     /// that acquires an unfinished attempt owns its cancellation and cleanup.
     pub async fn connect_with_timeout(&self, duration: Duration) -> Result<()> {
+        self.connect_unless_closed(duration, None).await
+    }
+
+    /// [`RuntimeTransport::connect_with_timeout`] for a caller that must not
+    /// bring a link up once the client was closed: `closes` is how often it
+    /// had been when the caller began. Checked while this holds the
+    /// connection gate, so a link another caller made after that close is
+    /// left alone, and one made here is taken down by the attempt's own
+    /// cleanup, which nobody waits for.
+    pub(crate) async fn connect_unless_closed(
+        &self,
+        duration: Duration,
+        closes: Option<u64>,
+    ) -> Result<()> {
+        let closed = || closes.is_some_and(|closes| self.closes() != closes);
         let deadline = Instant::now() + duration;
         let control = self.control();
         let (guard, joining) = match control.gate.try_lock() {
@@ -703,6 +728,9 @@ impl RuntimeTransport {
             }
         };
         let _guard = guard;
+        if closed() {
+            return Err(client_closed());
+        }
         let health = timeout_at(deadline, self.healthcheck())
             .await
             .map_err(|_| connection_timeout())?;
@@ -710,7 +738,7 @@ impl RuntimeTransport {
             && health.handshake_complete
             && !control.cancelled.load(Ordering::Acquire)
         {
-            control.link_proven.store(true, Ordering::Release);
+            control.link_is_proven();
             return Ok(());
         }
         if joining {
@@ -742,10 +770,11 @@ impl RuntimeTransport {
             }
         })
         .await
-        .unwrap_or_else(|_| Err(connection_timeout()));
+        .unwrap_or_else(|_| Err(connection_timeout()))
+        .and_then(|()| if closed() { Err(client_closed()) } else { Ok(()) });
         attempt.complete = result.is_ok();
         if result.is_ok() {
-            control.link_proven.store(true, Ordering::Release);
+            control.link_is_proven();
         }
         result
     }
@@ -1075,30 +1104,130 @@ pub(crate) struct Carried {
     pub(crate) closes: u64,
 }
 
-/// Where a write says which session carried it. Empty when none did.
-type Carrier = Arc<std::sync::OnceLock<Carried>>;
+/// What a send and its write tell each other.
+#[derive(Default)]
+struct Carrier {
+    /// Nothing is written at or after this.
+    send_by: Option<Instant>,
+    /// Which session carried the message. Empty while none did.
+    carried: std::sync::OnceLock<Carried>,
+    /// Whether the message got the send path or was withdrawn before it did.
+    turn: AtomicU8,
+}
+
+/// Still in line for the send path.
+const WAITING: u8 = 0;
+/// The send path is the message's own; it may be written.
+const TAKEN: u8 = 1;
+/// Taken out of the line: never written.
+const WITHDRAWN: u8 = 2;
+
+impl Carrier {
+    /// Whether the message may go out, now that it has the send path.
+    fn take(&self) -> bool {
+        if self.send_by.is_some_and(|by| Instant::now() >= by) {
+            self.withdraw();
+            return false;
+        }
+        self.turn
+            .compare_exchange(WAITING, TAKEN, Ordering::AcqRel, Ordering::Acquire)
+            .map_or_else(|turn| turn == TAKEN, |_| true)
+    }
+
+    /// Take the message out of the line; false when it had its turn already.
+    fn withdraw(&self) -> bool {
+        self.turn
+            .compare_exchange(WAITING, WITHDRAWN, Ordering::AcqRel, Ordering::Acquire)
+            .map_or_else(|turn| turn == WITHDRAWN, |_| true)
+    }
+}
+
+/// Withdraws a message its caller stopped waiting for, and notes it.
+struct InLine<'a> {
+    carrier: &'a Carrier,
+    unsent: Option<&'a Unsent>,
+}
+
+impl Drop for InLine<'_> {
+    fn drop(&mut self) {
+        if self.carrier.withdraw() {
+            if let Some(unsent) = self.unsent {
+                unsent.note();
+            }
+        }
+    }
+}
 
 tokio::task_local! {
     /// The carrier of the send this task writes for, when it asked.
-    static CARRIER: Carrier;
+    static CARRIER: Arc<Carrier>;
 }
 
 /// Run `write`, and say which session its message went out on; `None` when
 /// the write never began. A send waits for the send path, and the link can
 /// move on to another session before it is free, so the session current
-/// before the write need not be the one that carried it.
+/// before the write need not be the one that carried it. A message still in
+/// line for the send path at `send_by`, or when its caller stops waiting, is
+/// withdrawn: it is never written, the link is left as it was, and `unsent`
+/// says so ([`still_in_time`]).
 pub(crate) async fn carried(
+    send_by: Option<Instant>,
+    unsent: Option<&Unsent>,
     write: impl std::future::Future<Output = Result<()>>,
 ) -> (Result<()>, Option<Carried>) {
-    let carrier = Carrier::default();
-    let outcome = CARRIER.scope(carrier.clone(), write).await;
+    if let Some(unsent) = unsent {
+        unsent.clear();
+    }
+    let carrier = Arc::new(Carrier {
+        send_by,
+        ..Default::default()
+    });
+    let line = InLine {
+        carrier: &carrier,
+        unsent,
+    };
+    let write = CARRIER.scope(carrier.clone(), write);
+    tokio::pin!(write);
+    let outcome = tokio::select! {
+        biased;
+        outcome = &mut write => outcome,
+        () = async {
+            match send_by {
+                Some(by) => tokio::time::sleep_until(by).await,
+                None => std::future::pending().await,
+            }
+        } => if carrier.withdraw() {
+            Err(too_late())
+        } else {
+            write.await
+        },
+    };
+    if !matches!(outcome, Err(ThalovantError::Timeout(_))) {
+        // Not a wait that was too long, whether or not it had its turn.
+        carrier.take();
+    }
+    drop(line);
     // A write its caller stopped waiting for may still hold the other end;
     // what it noted, it noted before this looks.
-    let session = carrier.get().map(|carried| Carried {
+    let session = carrier.carried.get().map(|carried| Carried {
         session: carried.session.clone(),
         closes: carried.closes,
     });
     (outcome, session)
+}
+
+/// Whether the message this task writes for may still go out. Asked once its
+/// wait for the send path is over, before the cipher moves on: a message
+/// refused here leaves the link as it was.
+fn still_in_time() -> Result<()> {
+    match CARRIER.try_with(|carrier| carrier.take()) {
+        Ok(false) => Err(too_late()),
+        _ => Ok(()),
+    }
+}
+
+fn too_late() -> ThalovantError {
+    ThalovantError::Timeout("the message waited too long for its turn and was not sent".into())
 }
 
 /// Send one message on a task of its own, and wait for how it went.
@@ -1185,6 +1314,10 @@ async fn send_with_deadline(
             result = send => result,
         }
     }).await.map_err(|_| ThalovantError::Timeout("Noise message send timed out".into()))?
+}
+
+fn client_closed() -> ThalovantError {
+    ThalovantError::Connection("the client was closed while it was connecting".into())
 }
 
 fn connection_timeout() -> ThalovantError {
@@ -1679,6 +1812,10 @@ impl HttpTransport {
             let _lifecycle = transport.state.lifecycle.lock().await;
             if done.is_closed() {
                 return; // Withdrawn while it waited.
+            }
+            if let Err(late) = still_in_time() {
+                let _ = done.send(Err(late));
+                return;
             }
             let result = write_unless_retired(
                 &transport.state.lifecycle,
@@ -2457,6 +2594,10 @@ impl WssTransport {
             if done.is_closed() {
                 return; // Withdrawn while it waited.
             }
+            if let Err(late) = still_in_time() {
+                let _ = done.send(Err(late));
+                return;
+            }
             let result = write_unless_retired(
                 &transport.state.lifecycle,
                 transport.write_locked(&mut writer, message),
@@ -2956,6 +3097,10 @@ impl MqttTransport {
             let _lifecycle = transport.state.lifecycle.lock().await;
             if done.is_closed() {
                 return; // Withdrawn while it waited.
+            }
+            if let Err(late) = still_in_time() {
+                let _ = done.send(Err(late));
+                return;
             }
             let result = write_unless_retired(
                 &transport.state.lifecycle,

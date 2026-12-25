@@ -1,5 +1,5 @@
 //! Managed hub connections with explicit host scheduling and no ambiguous replay.
-use crate::question::{worth_waiting_for, QuestionWait};
+use crate::question::{not_back_in_time, worth_waiting_for, QuestionWait, Unsent};
 use crate::transport::TransportConnectionPhase;
 use crate::{AskOptions, Client, Context, Data, Event, Identity, Reply, Result, ThalovantError};
 use futures_util::future::BoxFuture;
@@ -586,7 +586,16 @@ impl HubSession {
         if let Some(client) = &held.client {
             return Ok(client.clone());
         }
-        let client = match (self.inner.connect)().await {
+        // Closing ends an attempt under way instead of waiting for it: the
+        // factory owns the cleanup of what it had not finished.
+        let connected = tokio::select! {
+            biased;
+            connected = (self.inner.connect)() => connected,
+            () = self.closing() => {
+                return Err(ThalovantError::Connection("hub session is closed".into()));
+            }
+        };
+        let client = match connected {
             Ok(client) => client,
             Err(error) => {
                 self.back_off();
@@ -700,14 +709,43 @@ impl HubSession {
         }
         Ok(())
     }
-    /// `ensure` for an ask: when the session has had a link and cannot dial
-    /// one now, keep trying for the question's window. The retry ladder counts
-    /// the whole wait as the one failure it began with.
-    async fn ensure_for_question(&self, held: &mut Held, deadline: Instant) -> Result<Client> {
+    /// Returns once the session is closed.
+    async fn closing(&self) {
+        loop {
+            let wake = self.inner.wake.notified();
+            if self.inner.closed.load(Ordering::Acquire) {
+                return;
+            }
+            wake.await;
+        }
+    }
+    /// The held client if its link is up, else a new one.
+    async fn refresh(&self, held: &mut Held) -> Result<Client> {
+        if let Some(client) = &held.client {
+            if !alive(client).await {
+                self.drop_client(held).await?
+            }
+        }
+        self.ensure(held).await
+    }
+    /// `refresh` for an ask, never past its deadline: when the session has had
+    /// a link and cannot dial one now, keep trying for the question's window.
+    /// The window comes back with the client, for the client to go on with.
+    /// The retry ladder counts the whole wait as the one failure it began with.
+    async fn ensure_for_question(
+        &self,
+        held: &mut Held,
+        deadline: Instant,
+    ) -> Result<(Client, Option<QuestionWait>)> {
         let proven = self.inner.link_proven.load(Ordering::Acquire);
-        let error = match self.ensure(held).await {
-            Ok(client) => return Ok(client),
-            Err(error) => error,
+        let error = match tokio::time::timeout_at(deadline.into(), self.refresh(held)).await {
+            Ok(Ok(client)) => return Ok((client, None)),
+            Ok(Err(error)) => error,
+            Err(_) => {
+                return Err(ThalovantError::Timeout(
+                    "the hub link was not up before the question's time ran out".into(),
+                ))
+            }
         };
         let closed = || self.inner.closed.load(Ordering::Acquire);
         if !proven || closed() || !worth_waiting_for(&error) {
@@ -741,23 +779,27 @@ impl HubSession {
             let mut retry = self.inner.retry.lock().unwrap();
             (retry.at, retry.wait) = ladder;
         }
-        outcome
+        outcome.map(|client| (client, Some(wait)))
     }
     async fn call<T, F, Fut>(&self, operation: F) -> Result<T>
     where
         F: FnOnce(Client) -> Fut,
         Fut: Future<Output = Result<T>>,
     {
-        self.call_within(None, operation).await
+        self.call_within(None, |client, _, _| operation(client))
+            .await
     }
-    /// `question_deadline` is set for an ask, which may wait for its link.
+    /// `question_deadline` is set for an ask, which may wait for its link: it
+    /// bounds the wait for the session, the link and the cleanup after a
+    /// failure, and `operation` gets what the wait for the link left over.
+    /// A failure it notes as [`Unsent`] leaves a link that is up alone.
     async fn call_within<T, F, Fut>(
         &self,
         question_deadline: Option<Instant>,
         operation: F,
     ) -> Result<T>
     where
-        F: FnOnce(Client) -> Fut,
+        F: FnOnce(Client, Option<QuestionWait>, Unsent) -> Fut,
         Fut: Future<Output = Result<T>>,
     {
         // A preceding question can be waiting on a recovering runtime.
@@ -768,32 +810,28 @@ impl HubSession {
                 .map_err(|_| ThalovantError::Timeout("waiting for hub session".into()))?,
             None => self.inner.held.lock().await,
         };
-        if let Some(client) = &held.client {
-            if !alive(client).await {
-                self.drop_client(&mut held).await?
-            }
-        }
-        let client = match question_deadline {
+        let (client, wait) = match question_deadline {
             Some(deadline) => self.ensure_for_question(&mut held, deadline).await?,
-            None => self.ensure(&mut held).await?,
+            None => (self.refresh(&mut held).await?, None),
         };
+        if question_deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+            // Said here, before anything of it is sent: a question that ran
+            // out of time while it waited says nothing against the link.
+            return Err(ThalovantError::Timeout("waiting for hub session".into()));
+        }
+        if wait.as_ref().is_some_and(QuestionWait::expired) {
+            return Err(not_back_in_time());
+        }
+        let unsent = Unsent::default();
+        let link = client.clone();
         let result = if let Some(deadline) = question_deadline {
-            let link = client.clone();
             // A queued command belongs to the original peer. Let buffered
             // answers win, but never wait out a grace on a lost link or
             // resend on a fresh one. Other operations retain drain-on-close.
             tokio::select! {
                 biased;
-                reply = operation(client) => reply,
-                _ = async {
-                    loop {
-                        let wake = self.inner.wake.notified();
-                        if self.inner.closed.load(Ordering::Acquire) {
-                            return;
-                        }
-                        wake.await;
-                    }
-                } => Err(ThalovantError::Connection("hub session is closed".into())),
+                reply = operation(client, wait, unsent.clone()) => reply,
+                () = self.closing() => Err(ThalovantError::Connection("hub session is closed".into())),
                 _ = async {
                     tokio::time::sleep_until(deadline.into()).await;
                     while alive(&link).await {
@@ -802,7 +840,7 @@ impl HubSession {
                 } => Err(ThalovantError::Connection("hub disconnected during recovery".into())),
             }
         } else {
-            operation(client).await
+            operation(client, wait, unsent.clone()).await
         };
         // A refusal, or a request handled with nothing to say: either one is
         // the hub answering, which proves a live, authenticated session.
@@ -812,8 +850,17 @@ impl HubSession {
                     error,
                     ThalovantError::Runtime(_) | ThalovantError::PolicyDenied { .. }
                 ))
-        }) {
-            self.drop_client(&mut held).await?
+        }) && !(unsent.noted() && alive(&link).await)
+        {
+            let dropping = self.drop_client(&mut held);
+            match question_deadline {
+                // Started in any case; what is not over in time is finished
+                // on a task of its own, and looked at by the next call.
+                Some(deadline) => tokio::time::timeout_at(deadline.into(), dropping)
+                    .await
+                    .unwrap_or(Ok(()))?,
+                None => dropping.await?,
+            }
         }
         result
     }
@@ -822,8 +869,8 @@ impl HubSession {
     ///
     /// A [`ThalovantError::Runtime`], a refusal and an ask the hub finished
     /// without speaking ([`ThalovantError::is_no_reply`]) leave the link up:
-    /// the hub answered. Any other failure drops it, and the next call builds
-    /// another.
+    /// the hub answered. So does a question that was too late to be sent. Any
+    /// other failure drops it, and the next call builds another.
     pub async fn ask(&self, text: &str, options: AskOptions) -> Result<Reply> {
         let timeout = options.request.timeout.unwrap_or(Duration::from_secs(12));
         let deadline = Instant::now().checked_add(timeout);
@@ -833,7 +880,7 @@ impl HubSession {
         let grace = (crate::question::WINDOW.saturating_add(options.reply_settle))
             .max(options.empty_reply_wait)
             .saturating_add(Duration::from_secs(1));
-        self.call_within(deadline, |client| async move {
+        self.call_within(deadline, |client, wait, unsent| async move {
             let link = client.clone();
             tokio::select! {
                 biased;
@@ -842,6 +889,8 @@ impl HubSession {
                     options,
                     crate::RequestContextOptions::default(),
                     deadline.map(Instant::into),
+                    wait,
+                    unsent,
                 ) => reply,
                 // The answer comes over the link the question went out on, or
                 // not at all. Not asked again: the hub may have heard it.
@@ -1255,7 +1304,7 @@ mod tests {
             runner
                 .call_within(
                     Some(Instant::now() + Duration::from_secs(12)),
-                    |_| async move {
+                    |_, _, _| async move {
                         admitted.notify_one();
                         std::future::pending::<Result<()>>().await
                     },
@@ -1277,6 +1326,52 @@ mod tests {
             task.await.unwrap(),
             Err(ThalovantError::Connection(_))
         ));
+    }
+
+    /// A connection attempt that hangs costs a question no more than its own
+    /// time, and does not hold up `close`.
+    #[tokio::test(start_paused = true)]
+    async fn an_attempt_that_hangs_bounds_neither_a_question_nor_close() {
+        let session = HubSession::new(
+            || async { std::future::pending::<Result<Client>>().await },
+            HubSessionPolicy::default(),
+        )
+        .unwrap();
+        let mut options = AskOptions::default();
+        options.request.timeout = Some(Duration::from_secs(1));
+        let asked = tokio::time::timeout(Duration::from_secs(2), session.ask("first", options))
+            .await
+            .expect("the question outlived its own time");
+        assert!(matches!(asked, Err(ThalovantError::Timeout(_))));
+
+        let warming = session.warm().unwrap();
+        while session.inner.held.try_lock().is_ok() {
+            tokio::task::yield_now().await;
+        }
+        tokio::time::timeout(Duration::from_secs(1), session.close())
+            .await
+            .expect("close waited for the attempt")
+            .unwrap();
+        assert!(matches!(
+            warming.await.unwrap(),
+            Err(ThalovantError::Connection(_))
+        ));
+    }
+
+    /// Out of time as its turn comes: the question fails, the link stays.
+    #[tokio::test]
+    async fn a_question_out_of_time_before_it_is_sent_keeps_the_link() {
+        let session =
+            HubSession::new(|| async { Ok(client()) }, HubSessionPolicy::default()).unwrap();
+        session.call(|_| async { Ok(()) }).await.unwrap();
+        let asked: Result<()> = session
+            .call_within(Some(Instant::now()), |_, _, _| async {
+                Err(ThalovantError::Timeout("asked too late".into()))
+            })
+            .await;
+        assert!(asked.is_err_and(|error| error.is_timeout()));
+        assert!(session.held(), "nothing was sent: the link is as it was");
+        session.close().await.unwrap();
     }
 
     #[tokio::test]
