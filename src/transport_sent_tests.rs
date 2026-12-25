@@ -924,4 +924,93 @@ mod held {
         first.settle(Verdict::Accepted);
         assert_eq!(first.now(), Verdict::Refused { key_rejected: true });
     }
+
+    /// A send whose write waits while the link goes down and another task
+    /// connects again: `first` is the session current when the send started,
+    /// the next one carries the frame. Returns what the send said.
+    async fn sent_across_a_redial(client: &crate::Client, caller_closes: bool) -> Result<()> {
+        let first = client.transport.verdict();
+        client
+            .publish(async {
+                if caller_closes {
+                    let _ = client.close().await;
+                } else {
+                    let _ = client.transport.disconnect().await;
+                }
+                client
+                    .connect_with_timeout(Duration::from_secs(20))
+                    .await
+                    .unwrap();
+                assert!(!Arc::ptr_eq(&first, &client.transport.verdict()));
+                client
+                    .transport
+                    .emit_bus("test.event", Map::new(), Map::new())
+                    .await
+            })
+            .await
+    }
+
+    /// The hub held the session the send started on and refuses the one that
+    /// carried the frame: the send is refused, not sent.
+    #[tokio::test]
+    async fn a_send_carried_by_a_refused_session_is_not_sent_though_the_one_before_was_held() {
+        for ending in [Ending::Code(1008), Ending::NoStatus] {
+            let hub = ScriptedHub::start([Script::Speak, refuse(ending)]).await;
+            let state = FixtureDir::new();
+            let client = linked(&hub, &state).await;
+            let first = client.transport.verdict();
+            client.transport.held(&first).await.unwrap();
+            let sent = sent_across_a_redial(&client, false).await;
+            assert_key_rejected(&sent, &state, "a send the second session carried");
+        }
+    }
+
+    /// The other way round: the session the send started on ended before the
+    /// hub confirmed it, and the hub holds the one that carried the frame.
+    #[tokio::test]
+    async fn a_send_carried_by_a_held_session_is_sent_though_the_one_before_ended() {
+        let hub = ScriptedHub::start([Script::Keep, Script::Speak]).await;
+        let state = FixtureDir::new();
+        let client = linked(&hub, &state).await;
+        sent_across_a_redial(&client, false)
+            .await
+            .expect("the hub has the frame and holds its session");
+        // A HELLO on each link, and the event.
+        hub.has_read(3).await;
+        assert_eq!(hub.events(), ["test.event"]);
+    }
+
+    /// A caller that closed the client before the frame went out did not end
+    /// the wait on the session that carried it: a drop there is an error.
+    #[tokio::test]
+    async fn a_close_before_the_write_does_not_hide_a_drop_after_it() {
+        let hub = ScriptedHub::start([Script::Keep, refuse(Ending::Code(1011))]).await;
+        let state = FixtureDir::new();
+        let client = linked(&hub, &state).await;
+        let sent = sent_across_a_redial(&client, true).await;
+        assert!(
+            matches!(&sent, Err(error @ ThalovantError::Connection(_)) if !error.is_hub_refused()),
+            "{sent:?}"
+        );
+    }
+    /// A close by the caller that starts just before the frame goes out, on
+    /// the link the send started on, ends the send without an error.
+    #[tokio::test]
+    async fn a_close_that_starts_before_the_write_on_the_same_link_is_no_error() {
+        let hub = ScriptedHub::start([]).await;
+        let state = FixtureDir::new();
+        let client = linked(&hub, &state).await;
+        client
+            .publish(async {
+                client.transport.note_close();
+                client
+                    .transport
+                    .emit_bus("test.event", Map::new(), Map::new())
+                    .await?;
+                let _ = client.transport.disconnect().await;
+                Ok(())
+            })
+            .await
+            .expect("the caller's own close is not an error");
+    }
 }

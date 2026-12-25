@@ -19,8 +19,8 @@ use crate::{
     protocols::{HubProtocol, DEFAULT_PROTOCOL_PREFERENCE},
     refusal::{failure_error, refusal_belongs_to_ask},
     transport::{
-        HiveMessage, RuntimeTransport, TransportConnectionInfo, TransportConnectionPhase,
-        TransportHealth,
+        carried, Carried, HiveMessage, RuntimeTransport, TransportConnectionInfo,
+        TransportConnectionPhase, TransportHealth,
     },
 };
 use serde_json::{Map, Value};
@@ -465,12 +465,13 @@ impl Client {
     /// Write one fire-and-forget frame, and return once the hub is known to
     /// hold the session it went out on.
     ///
-    /// The verdict of the session is taken hold of before the write and
-    /// asked afterwards: the write can finish, the hub's refusal be read and
-    /// the link move on to another session, all before this looks, and "the
-    /// current session" would then be the wrong one to ask. The frame goes
-    /// out first, so a hub that accepts gets it without delay, and it is
-    /// never written a second time.
+    /// The write itself says which session carried the frame, and that one
+    /// is asked: the link can move on to another session while the write
+    /// waits for its turn, and again between the write and this looking, so
+    /// neither the session current before nor the one current after need be
+    /// it. The frame goes out first, so a hub that accepts gets it without
+    /// delay, and it is never written a second time. A write that never
+    /// began is asked about the session current before it.
     ///
     /// A write that fails for want of a link looks at why the link stopped
     /// before it reports: the close that refuses a session can land between
@@ -481,9 +482,17 @@ impl Client {
         &self,
         write: impl std::future::Future<Output = Result<()>>,
     ) -> Result<()> {
-        let session = self.transport.verdict();
-        let closes = self.transport.closes();
-        match write.await {
+        let before = Carried {
+            session: self.transport.verdict(),
+            closes: self.transport.closes(),
+        };
+        let (written, carrier) = carried(write).await;
+        // A close counts from the start of the send, unless the link has moved
+        // on: one that ended an earlier session says nothing about this one.
+        let Carried { session, closes } = carrier
+            .filter(|carrier| !std::sync::Arc::ptr_eq(&carrier.session, &before.session))
+            .unwrap_or(before);
+        match written {
             Ok(()) => {}
             Err(error @ ThalovantError::Connection(_))
                 if !error.is_hub_refused() && !error.is_hub_key_changed() =>

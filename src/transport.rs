@@ -323,6 +323,20 @@ impl ConnectionControl {
         session
     }
 
+    /// The first bytes of a message are about to go out. The send path holds
+    /// the noise channel here, and a session's channel is cleared before the
+    /// next session begins, so the session last opened is the one that
+    /// carries them: tell the send that waits on its verdict ([`Carrier`]).
+    fn write_begins(&self) {
+        self.writes_begun.fetch_add(1, Ordering::AcqRel);
+        let _ = CARRIER.try_with(|carrier| {
+            let _ = carrier.set(Carried {
+                session: self.verdict(),
+                closes: self.closes.load(Ordering::Acquire),
+            });
+        });
+    }
+
     /// The link is down: the session last opened is over, and whoever waits
     /// on its verdict or on the link ([`RuntimeTransport::stopped`]) is woken.
     fn link_down(&self) {
@@ -1053,6 +1067,40 @@ impl RuntimeTransport {
     }
 }
 
+/// The session a message went out on, noted as its first bytes did.
+pub(crate) struct Carried {
+    /// The hub's verdict on that session.
+    pub(crate) session: Arc<LinkVerdict>,
+    /// How often the caller had closed the client by then.
+    pub(crate) closes: u64,
+}
+
+/// Where a write says which session carried it. Empty when none did.
+type Carrier = Arc<std::sync::OnceLock<Carried>>;
+
+tokio::task_local! {
+    /// The carrier of the send this task writes for, when it asked.
+    static CARRIER: Carrier;
+}
+
+/// Run `write`, and say which session its message went out on; `None` when
+/// the write never began. A send waits for the send path, and the link can
+/// move on to another session before it is free, so the session current
+/// before the write need not be the one that carried it.
+pub(crate) async fn carried(
+    write: impl std::future::Future<Output = Result<()>>,
+) -> (Result<()>, Option<Carried>) {
+    let carrier = Carrier::default();
+    let outcome = CARRIER.scope(carrier.clone(), write).await;
+    // A write its caller stopped waiting for may still hold the other end;
+    // what it noted, it noted before this looks.
+    let session = carrier.get().map(|carried| Carried {
+        session: carried.session.clone(),
+        closes: carried.closes,
+    });
+    (outcome, session)
+}
+
 /// Send one message on a task of its own, and wait for how it went.
 ///
 /// `send` waits for the transport's send path, then -- unless its `done`
@@ -1070,7 +1118,11 @@ where
     F: std::future::Future<Output = ()> + Send + 'static,
 {
     let (done, outcome) = oneshot::channel();
-    tokio::spawn(send(done));
+    let write = send(done);
+    match CARRIER.try_with(Arc::clone) {
+        Ok(carrier) => tokio::spawn(CARRIER.scope(carrier, write)),
+        Err(_) => tokio::spawn(write),
+    };
     outcome.await.unwrap_or_else(|_| {
         Err(ThalovantError::Connection(
             "the send ended before it could say how".into(),
@@ -1648,10 +1700,7 @@ impl HttpTransport {
             .ok_or_else(|| ThalovantError::Connection("HTTP transport is not connected".into()))?;
         let writes = channel.encode(&message)?;
         channel.failed = true;
-        self.state
-            .lifecycle
-            .writes_begun
-            .fetch_add(1, Ordering::AcqRel);
+        self.state.lifecycle.write_begins();
         for write in writes {
             self.write_frame(write).await?;
         }
@@ -2440,10 +2489,7 @@ impl WssTransport {
         };
         let writes = channel.encode(&message)?;
         channel.failed = true;
-        self.state
-            .lifecycle
-            .writes_begun
-            .fetch_add(1, Ordering::AcqRel);
+        self.state.lifecycle.write_begins();
         #[cfg(test)]
         let writes = self.write_first_then_pause(writer, writes).await?;
         Self::write_noise_frames(writer, writes).await?;
@@ -2931,10 +2977,7 @@ impl MqttTransport {
             .ok_or_else(|| ThalovantError::Connection("MQTT transport is not connected".into()))?;
         let writes = channel.encode(&message)?;
         channel.failed = true;
-        self.state
-            .lifecycle
-            .writes_begun
-            .fetch_add(1, Ordering::AcqRel);
+        self.state.lifecycle.write_begins();
         for write in writes {
             self.publish_frame(write).await?;
         }
