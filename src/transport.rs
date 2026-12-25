@@ -164,6 +164,110 @@ struct ConnectionControl {
     refused_after_handshake: AtomicBool,
     /// Where this client's key is kept when no folder was named.
     key_folder: std::sync::Mutex<KeyFolder>,
+    /// What the hub made of the session last opened; see [`LinkVerdict`].
+    link: std::sync::Mutex<Arc<LinkVerdict>>,
+}
+
+/// What the hub made of one session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Verdict {
+    /// Not known yet: the handshake has not ended, or it ended over XX and
+    /// the hub has neither spoken nor kept the link through the refusal
+    /// window.
+    Pending,
+    /// The hub holds the session.
+    Accepted,
+    /// The hub closed it the way it refuses credentials, before anything
+    /// said it held it; `key_rejected` when that was right after XX.
+    Refused { key_rejected: bool },
+    /// It ended any other way first, or there never was one.
+    Ended,
+}
+
+/// The hub's verdict on one session, kept for whoever waits on that session.
+///
+/// The end of an XX handshake is this side having written its last message,
+/// which carries its static key: the hub answers that with silence when it
+/// accepts and with a close when it refuses. So a session's handshake ending
+/// does not say the hub holds it. One of these does:
+///
+/// - the handshake was KK, whose answer the hub could only write with this
+///   client's pinned key and the password;
+/// - the hub sent a frame that decrypted under the session's keys;
+/// - the link is still open [`REFUSAL_SETTLE`] after the handshake, once the
+///   reader has looked at the socket past that time ([`READER_TURNS`]);
+/// - the carrier answers every request (HTTPS polling): a session the hub
+///   aborted is answered 401, the encrypted HELLO first.
+///
+/// One per session, never a flag on the transport: a send holds the verdict
+/// of the session it wrote on, so a redial or a disconnect that moves the
+/// transport on meanwhile changes neither what the send is told nor when it
+/// is woken. MQTT has no close to read, so its sessions count as held once
+/// their handshake ends, as before.
+pub(crate) struct LinkVerdict {
+    state: tokio::sync::watch::Sender<Verdict>,
+    /// Whether the session's handshake was XX: a refusal of it is then the
+    /// hub refusing this client's own key. Kept here because the transport's
+    /// own record is reset by the next dial.
+    after_xx: AtomicBool,
+}
+
+impl Default for LinkVerdict {
+    /// No session: nothing for a hub to have confirmed.
+    fn default() -> Self {
+        Self::starting(Verdict::Ended)
+    }
+}
+
+impl LinkVerdict {
+    fn starting(verdict: Verdict) -> Self {
+        Self {
+            state: tokio::sync::watch::Sender::new(verdict),
+            after_xx: AtomicBool::new(false),
+        }
+    }
+
+    fn now(&self) -> Verdict {
+        *self.state.borrow()
+    }
+
+    /// Whether the hub's verdict is still out.
+    pub(crate) fn pending(&self) -> bool {
+        self.now() == Verdict::Pending
+    }
+
+    /// Whether the hub is known to hold the session.
+    pub(crate) fn accepted(&self) -> bool {
+        self.now() == Verdict::Accepted
+    }
+
+    /// Settle a verdict that is still out; one already in stands. A session
+    /// the hub held does not become refused by a later close, and a refusal
+    /// read from the hub is not undone by the teardown that follows it.
+    fn settle(&self, verdict: Verdict) {
+        self.state.send_if_modified(|current| {
+            let settles = *current == Verdict::Pending;
+            if settles {
+                *current = verdict;
+            }
+            settles
+        });
+    }
+
+    fn accept(&self) {
+        self.settle(Verdict::Accepted);
+    }
+
+    /// Wait for the verdict to be in.
+    async fn settled(&self) -> Verdict {
+        let mut state = self.state.subscribe();
+        let settled = state
+            .wait_for(|verdict| *verdict != Verdict::Pending)
+            .await
+            .map(|verdict| *verdict);
+        // The sender is this verdict's own, so it cannot have gone.
+        settled.unwrap_or_else(|_| self.now())
+    }
 }
 
 /// The key-folder rule for an identity read from a file: see
@@ -191,6 +295,39 @@ impl ConnectionControl {
         self.completed_xx.store(false, Ordering::Release);
         self.key_rejected.store(false, Ordering::Release);
         self.refused_after_handshake.store(false, Ordering::Release);
+    }
+
+    /// The verdict of the session last opened.
+    fn verdict(&self) -> Arc<LinkVerdict> {
+        self.link
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    /// A new session starts, its verdict out. The one before it is over:
+    /// whoever still waits on it is told so, with its refusal if it had one.
+    /// Called once the old link is torn down, so what that link said about
+    /// itself up to its last moment is forgotten here as well.
+    fn begin_session(&self) -> Arc<LinkVerdict> {
+        self.reset_link();
+        let session = Arc::new(LinkVerdict::starting(Verdict::Pending));
+        let previous = std::mem::replace(
+            &mut *self
+                .link
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+            session.clone(),
+        );
+        previous.settle(Verdict::Ended);
+        session
+    }
+
+    /// The link is down: the session last opened is over, and whoever waits
+    /// on its verdict or on the link ([`RuntimeTransport::stopped`]) is woken.
+    fn link_down(&self) {
+        self.verdict().settle(Verdict::Ended);
+        self.stopped.notify_waiters();
     }
 
     fn key_folder(&self) -> KeyFolder {
@@ -275,6 +412,18 @@ pub const REFUSAL_CLOSE_CODES: [u16; 3] = [1000, 1005, 1008];
 pub const REFUSAL_SETTLE: Duration = Duration::from_millis(750);
 /// How late a transport may learn a close's code for it still to count.
 pub const CLOSE_CODE_GRACE: Duration = Duration::from_millis(250);
+/// How many times the WebSocket reader looks at the socket again, the
+/// runtime's I/O driver turning in between, after [`REFUSAL_SETTLE`] has run
+/// out and before it believes a link that is still up. A program that held
+/// the runtime, or a starved reader, meets the window's timer and a close the
+/// hub sent long before in the same turn; counted in looks, not in time, so
+/// that such a hold only delays the count and never lets it pass the reader.
+const READER_TURNS: u8 = 3;
+/// The longest a send or a health check waits for the hub's verdict on a
+/// session, whatever happens: the refusal window, and ten seconds for a
+/// reader held up behind a slow write. Reaching it is an error, never
+/// acceptance.
+const VERDICT_WAIT_LIMIT: Duration = Duration::from_millis(10_750);
 
 /// Whether a close is the hub refusing the credentials rather than a drop.
 ///
@@ -639,6 +788,10 @@ impl RuntimeTransport {
     pub async fn disconnect(&self) -> Result<()> {
         self.control().cancelled.store(true, Ordering::Release);
         self.control().retired.notify_waiters();
+        // Before the cleanup, which can take its time: whoever waits on the
+        // session's verdict is told now that it is over. A refusal the hub
+        // already sent stands.
+        self.control().verdict().settle(Verdict::Ended);
         if let Self::Wss(wss) = self {
             wss.state.session_valid.store(false, Ordering::Release);
         }
@@ -729,7 +882,14 @@ impl RuntimeTransport {
     /// ([`RuntimeTransport::closed_refused`]): the client's own key refused
     /// when the handshake was XX, else a plain refusal.
     pub(crate) async fn refusal_after_handshake(&self) -> ThalovantError {
-        if !self.closed_key_rejected() {
+        self.refusal(self.closed_key_rejected()).await
+    }
+
+    /// The error for a refusal right after a handshake, `key_rejected` when
+    /// that handshake was XX. Told rather than read from the transport, for
+    /// a session other than its last: the next dial resets that record.
+    async fn refusal(&self, key_rejected: bool) -> ThalovantError {
+        if !key_rejected {
             return ThalovantError::hub_refused(
                 "the hub closed the link right after the handshake: it does not accept these credentials, or not yet",
             );
@@ -737,6 +897,40 @@ impl RuntimeTransport {
         let (folder, other) = self.key_folders().await;
         let text = |path: Option<PathBuf>| path.map(|path| path.to_string_lossy().into_owned());
         ThalovantError::client_key_rejected(text(folder).as_deref(), text(other).as_deref())
+    }
+
+    /// The hub's verdict on the session last opened, for a send to take hold
+    /// of before it writes and ask afterwards ([`RuntimeTransport::held`]).
+    pub(crate) fn verdict(&self) -> Arc<LinkVerdict> {
+        self.control().verdict()
+    }
+
+    /// Return once the hub is known to hold the session `verdict` belongs
+    /// to; fail if that session ended first.
+    ///
+    /// `connect()` returns when this side has finished the handshake, which
+    /// after XX is before the hub has judged it. This waits for the hub's
+    /// side: not at all when the session is already held (see
+    /// [`LinkVerdict`]), else until the hub sends a frame under the session's
+    /// keys, the refusal window ([`REFUSAL_SETTLE`] from the end of the
+    /// handshake) passes with the link up, or the link closes. A session the
+    /// hub closed the way it refuses fails with that refusal
+    /// ([`ThalovantError::is_client_key_rejected`] after XX, else
+    /// [`ThalovantError::is_hub_refused`]); one that ended any other way, or
+    /// whose verdict did not come within [`VERDICT_WAIT_LIMIT`], with a
+    /// [`ThalovantError::Connection`]. Running out of time is never
+    /// acceptance.
+    pub(crate) async fn held(&self, verdict: &LinkVerdict) -> Result<()> {
+        match timeout(VERDICT_WAIT_LIMIT, verdict.settled()).await {
+            Ok(Verdict::Accepted) => Ok(()),
+            Ok(Verdict::Refused { key_rejected }) => Err(self.refusal(key_rejected).await),
+            Ok(Verdict::Ended) => Err(ThalovantError::Connection(
+                "the link to the hub closed before the hub had confirmed the session".into(),
+            )),
+            Ok(Verdict::Pending) | Err(_) => Err(ThalovantError::Connection(
+                "the hub did not confirm the session in time".into(),
+            )),
+        }
     }
 
     /// The folder this client's key is in, and the other folder another
@@ -1146,6 +1340,7 @@ impl HttpTransport {
             self.state.admitted.store(false, Ordering::Release);
         }
         clear_noise(&self.state.noise).await;
+        self.state.lifecycle.begin_session();
         *self.state.health.lock().await = TransportHealth {
             connection: connecting_connection(),
             ..Default::default()
@@ -1194,6 +1389,9 @@ impl HttpTransport {
                 sleep(Duration::from_millis(100)).await;
             }
         }
+        // Every frame of the handshake was a request the hub answered, the
+        // encrypted HELLO last: a session it aborted is answered 401.
+        self.state.lifecycle.verdict().accept();
         self.mark_connection_ready(started, opened).await;
         self.start_polling().await;
         Ok(())
@@ -1221,7 +1419,7 @@ impl HttpTransport {
             health.transport_alive = false;
             health.connection.phase = TransportConnectionPhase::Closed;
         }
-        self.state.lifecycle.stopped.notify_waiters();
+        self.state.lifecycle.link_down();
         if !self.state.admitted.load(Ordering::Acquire) {
             return Ok(());
         }
@@ -1364,7 +1562,7 @@ impl HttpTransport {
                     health.connection.phase = TransportConnectionPhase::Error;
                     health.connection.last_error = Some(error.to_string());
                     drop(health);
-                    transport.state.lifecycle.stopped.notify_waiters();
+                    transport.state.lifecycle.link_down();
                     break;
                 }
             }
@@ -1602,7 +1800,7 @@ impl HttpTransport {
         health.connection.phase = TransportConnectionPhase::Error;
         health.connection.last_error = Some(error.to_string());
         drop(health);
-        self.state.lifecycle.stopped.notify_waiters();
+        self.state.lifecycle.link_down();
     }
 }
 
@@ -1731,7 +1929,10 @@ impl WssTransport {
     }
 
     async fn connect_locked(&self) -> Result<()> {
+        // The session before this one is torn down first, its reader with
+        // it, so that nothing of it can speak for the new one.
         self.disconnect_inner().await?;
+        let session = self.state.lifecycle.begin_session();
         self.state.closed_refused.store(false, Ordering::Release);
         *self
             .state
@@ -1806,7 +2007,7 @@ impl WssTransport {
         notified.as_mut().enable();
         let transport = self.clone();
         *self.state.read_task.lock().await = Some(tokio::spawn(async move {
-            while let Some(message) = transport.next_heard(&mut reader).await {
+            while let Some(message) = transport.next_judged(&mut reader, &session).await {
                 match message {
                     Ok(WebSocketMessage::Text(payload)) => {
                         if let Err(error) = transport
@@ -1828,12 +2029,26 @@ impl WssTransport {
                         // it, so they read the verdict with the close. A
                         // close frame with no status is 1005.
                         let code = frame.as_ref().map_or(1005, |frame| u16::from(frame.code));
+                        // The close's own time decides, not when it is read.
+                        // While the verdict is out this reader has not yet
+                        // found the socket empty past the window
+                        // (`next_judged`), so a close read now was on the
+                        // socket inside it, however late a held-up runtime
+                        // let this task run.
+                        let waited = session.pending();
                         let after = transport
                             .state
                             .handshake_done
                             .lock()
                             .unwrap_or_else(std::sync::PoisonError::into_inner)
-                            .map(|done| done.elapsed());
+                            .map(|done| done.elapsed())
+                            .map(|after| {
+                                if waited {
+                                    after.min(REFUSAL_SETTLE)
+                                } else {
+                                    after
+                                }
+                            });
                         let lifecycle = &transport.state.lifecycle;
                         let refused = close_refuses_after(
                             Some(code),
@@ -1847,12 +2062,17 @@ impl WssTransport {
                             .store(refused, Ordering::Release);
                         // Right as an XX handshake ended, before the hub said
                         // anything: it refused this client's own key.
-                        lifecycle.key_rejected.store(
-                            refused
-                                && after.is_some()
-                                && lifecycle.completed_xx.load(Ordering::Acquire),
-                            Ordering::Release,
-                        );
+                        let key_rejected =
+                            refused && after.is_some() && session.after_xx.load(Ordering::Acquire);
+                        lifecycle
+                            .key_rejected
+                            .store(key_rejected, Ordering::Release);
+                        if refused {
+                            // Kept with the session it ended, before anyone
+                            // is woken. One the hub already held (KK, or a
+                            // frame from it) stays held.
+                            session.settle(Verdict::Refused { key_rejected });
+                        }
                         if refused && after.is_none() {
                             let kk_pending = transport
                                 .state
@@ -1892,6 +2112,8 @@ impl WssTransport {
             if transport.state.health.lock().await.connected {
                 transport.mark_disconnected().await;
             }
+            // However the reader ends, its session is over.
+            session.settle(Verdict::Ended);
             // Release a connect() still waiting on the handshake. A hub that
             // refuses one closes the socket, and reporting that as a timeout
             // would hide a wrong password behind the whole wait.
@@ -1924,6 +2146,53 @@ impl WssTransport {
         }
         self.mark_connection_ready(started, opened).await;
         Ok(())
+    }
+
+    /// The socket's next message, deciding on the way whether the hub kept
+    /// the link through the refusal window.
+    ///
+    /// The reader decides, not a timer of the waiter's: "still up when the
+    /// window ends" is only true once what the socket held has been read. So
+    /// the socket is polled first every time, and when the window's timer
+    /// has run it is polled [`READER_TURNS`] more times, the task yielding
+    /// to the runtime's I/O driver in between, before the session counts as
+    /// held. A close that was on the socket in time is read in one of those
+    /// looks, and is the refusal it was.
+    async fn next_judged(
+        &self,
+        reader: &mut WssReader,
+        session: &LinkVerdict,
+    ) -> Option<std::result::Result<WebSocketMessage, tokio_tungstenite::tungstenite::Error>> {
+        let window = self
+            .state
+            .handshake_done
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .filter(|_| session.pending())
+            .map(|done| done + REFUSAL_SETTLE);
+        let next = self.next_heard(reader);
+        let Some(window) = window else {
+            return next.await;
+        };
+        tokio::pin!(next);
+        let closing = tokio::time::sleep_until(window);
+        tokio::pin!(closing);
+        let mut looks = READER_TURNS;
+        let mut closed = false;
+        loop {
+            tokio::select! {
+                biased;
+                message = &mut next => return message,
+                () = &mut closing, if !closed => closed = true,
+                () = tokio::task::yield_now(), if closed => {
+                    looks -= 1;
+                    if looks == 0 {
+                        session.accept();
+                        return next.await;
+                    }
+                }
+            }
+        }
     }
 
     /// The socket's next message. A hub that says nothing for a heartbeat is
@@ -2077,11 +2346,22 @@ impl WssTransport {
         drop(writer);
         dispatch_noise_message(&self.state.bus_tx, &self.state.hive_tx, message);
         if ready {
-            self.state
-                .handshake_done
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .get_or_insert_with(Instant::now);
+            let first = {
+                let mut done = self
+                    .state
+                    .handshake_done
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let first = done.is_none();
+                done.get_or_insert_with(Instant::now);
+                first
+            };
+            if first && !self.state.lifecycle.completed_xx.load(Ordering::Acquire) {
+                // KK: the hub could only write its answer with this client's
+                // pinned key and the password, so reading it is the hub's
+                // acceptance. After XX its verdict is still to come.
+                self.state.lifecycle.verdict().accept();
+            }
             let mut health = self.state.health.lock().await;
             health.handshake_complete = true;
             health.transport_alive = true;
@@ -2212,7 +2492,7 @@ impl WssTransport {
         health.connection.phase = TransportConnectionPhase::Error;
         health.connection.last_error = Some(error.to_string());
         drop(health);
-        self.state.lifecycle.stopped.notify_waiters();
+        self.state.lifecycle.link_down();
     }
 
     async fn mark_disconnected(&self) {
@@ -2223,7 +2503,7 @@ impl WssTransport {
         health.transport_alive = false;
         health.connection.phase = TransportConnectionPhase::Closed;
         drop(health);
-        self.state.lifecycle.stopped.notify_waiters();
+        self.state.lifecycle.link_down();
     }
 
     async fn set_connection(&self, connection: TransportConnectionInfo) {
@@ -2344,6 +2624,7 @@ impl MqttTransport {
 
     async fn connect_locked(&self) -> Result<()> {
         self.disconnect_inner().await?;
+        self.state.lifecycle.begin_session();
         *self.state.health.lock().await = TransportHealth::default();
         let result = timeout(Duration::from_secs(20), self.connect_inner())
             .await
@@ -2498,6 +2779,8 @@ impl MqttTransport {
                 cause.unwrap_or_else(|| "HiveMind MQTT Noise handshake did not complete".into()),
             )));
         }
+        // A broker reports no close of the hub's: nothing more can be known.
+        self.state.lifecycle.verdict().accept();
         self.mark_connection_ready(started, opened).await;
         Ok(())
     }
@@ -2692,7 +2975,7 @@ impl MqttTransport {
         health.connection.phase = TransportConnectionPhase::Error;
         health.connection.last_error = Some(error.to_string());
         drop(health);
-        self.state.lifecycle.stopped.notify_waiters();
+        self.state.lifecycle.link_down();
     }
 
     async fn mark_disconnected(&self) {
@@ -2703,7 +2986,7 @@ impl MqttTransport {
         health.transport_alive = false;
         health.connection.phase = TransportConnectionPhase::Closed;
         drop(health);
-        self.state.lifecycle.stopped.notify_waiters();
+        self.state.lifecycle.link_down();
     }
 
     async fn set_connection(&self, connection: TransportConnectionInfo) {
@@ -2790,8 +3073,9 @@ async fn receive_noise(
         .ok_or_else(|| ThalovantError::Connection("Noise transport is not connected".into()))?;
     if channel.session.is_some() {
         let result = channel.receive(&data, binary);
-        if channel.heard {
-            control.heard.store(true, Ordering::Release);
+        if channel.heard && !control.heard.swap(true, Ordering::AcqRel) {
+            // Only a session the hub accepted has these keys on its side.
+            control.verdict().accept();
         }
         return result;
     }
@@ -2808,10 +3092,9 @@ async fn receive_noise(
     } else if channel.session.is_some() {
         // The handshake just completed: remember how, for a refusal that
         // follows it.
-        control.completed_xx.store(
-            channel.pattern.as_deref() == Some(crate::noise::NOISE_PATTERN_XX),
-            Ordering::Release,
-        );
+        let xx = channel.pattern.as_deref() == Some(crate::noise::NOISE_PATTERN_XX);
+        control.completed_xx.store(xx, Ordering::Release);
+        control.verdict().after_xx.store(xx, Ordering::Release);
     }
     *slot = Some(channel);
     result

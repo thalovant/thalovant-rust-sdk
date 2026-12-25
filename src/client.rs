@@ -18,7 +18,10 @@ use crate::{
     },
     protocols::{HubProtocol, DEFAULT_PROTOCOL_PREFERENCE},
     refusal::{failure_error, refusal_belongs_to_ask},
-    transport::{HiveMessage, RuntimeTransport, TransportConnectionInfo, TransportHealth},
+    transport::{
+        HiveMessage, RuntimeTransport, TransportConnectionInfo, TransportConnectionPhase,
+        TransportHealth,
+    },
 };
 use serde_json::{Map, Value};
 use std::{path::Path, time::Duration};
@@ -397,20 +400,149 @@ impl Client {
         }
     }
 
+    /// The health of the link, never good for a session the hub has not
+    /// confirmed.
+    ///
+    /// `connect()` returns when this side has finished the handshake; after
+    /// XX (the first connection with a key, or a key the hub has not pinned)
+    /// that is before the hub has judged it, and its refusal comes only as a
+    /// close (see [`Client::emit`]). So on a WebSocket link just opened with
+    /// XX this waits for the hub to send a frame, to keep the link through
+    /// the refusal window ([`REFUSAL_SETTLE`](crate::REFUSAL_SETTLE), 750 ms
+    /// counted from the handshake) or to close it. A link opened with KK,
+    /// one past the window, one the hub has spoken on, HTTPS polling, MQTT
+    /// and a client that is not connected, or still connecting, add no wait.
+    /// It does not connect.
+    ///
+    /// A link the hub refused is reported down, with the refusal as
+    /// `last_error` (for a refused client key, the message that names the
+    /// key folders). A link that looks up while the hub's verdict on it
+    /// could not be had is reported `connected` with `handshake_complete`
+    /// false and `last_error` saying it is not confirmed. A link that
+    /// dropped any other way reads as it always did.
     pub async fn healthcheck(&self) -> TransportHealth {
-        self.transport.healthcheck().await
+        let session = self.transport.verdict();
+        let health = self.transport.healthcheck().await;
+        if session.pending() && !(health.connected && health.handshake_complete) {
+            // Still connecting: the snapshot says so itself, and the hub's
+            // verdict is not what it waits for.
+            return health;
+        }
+        let judged = self.transport.held(&session).await;
+        // The snapshot first and the verdict after, so a session that
+        // replaces the one in the snapshot can only make this say less.
+        let mut health = self.transport.healthcheck().await;
+        let current = self.transport.verdict();
+        match judged {
+            Err(refusal)
+                if refusal.is_hub_refused() && std::sync::Arc::ptr_eq(&session, &current) =>
+            {
+                let reason = refusal.to_string();
+                health.connected = false;
+                health.handshake_complete = false;
+                health.transport_alive = false;
+                if health.connection.phase != TransportConnectionPhase::Closed {
+                    health.connection.phase = TransportConnectionPhase::Error;
+                }
+                health.connection.last_error = Some(reason.clone());
+                health.last_error = Some(reason);
+            }
+            _ if health.connected && health.handshake_complete && !current.accepted() => {
+                // Up on this side, and the hub's side of the handshake is
+                // not known: the wait failed, or a redial put a new session
+                // under this check.
+                let reason = "the hub has not confirmed this session".to_string();
+                health.handshake_complete = false;
+                health.connection.phase = TransportConnectionPhase::Handshake;
+                health.connection.last_error = Some(reason.clone());
+                health.last_error = Some(reason);
+            }
+            _ => {}
+        }
+        health
     }
 
+    /// Write one fire-and-forget frame, and return once the hub is known to
+    /// hold the session it went out on.
+    ///
+    /// The verdict of the session is taken hold of before the write and
+    /// asked afterwards: the write can finish, the hub's refusal be read and
+    /// the link move on to another session, all before this looks, and "the
+    /// current session" would then be the wrong one to ask. The frame goes
+    /// out first, so a hub that accepts gets it without delay, and it is
+    /// never written a second time.
+    ///
+    /// A write that fails for want of a link looks at why the link stopped
+    /// before it reports: the close that refuses a session can land between
+    /// the handshake and the write, and is the same refusal then. A caller
+    /// closing the client meanwhile ends the wait without an error, unless
+    /// the hub's refusal was already in.
+    pub(crate) async fn publish(
+        &self,
+        write: impl std::future::Future<Output = Result<()>>,
+    ) -> Result<()> {
+        let session = self.transport.verdict();
+        let closes = self.transport.closes();
+        match write.await {
+            Ok(()) => {}
+            Err(error @ ThalovantError::Connection(_))
+                if !error.is_hub_refused() && !error.is_hub_key_changed() =>
+            {
+                return Err(match self.transport.held(&session).await {
+                    Err(refusal) if refusal.is_hub_refused() => refusal,
+                    _ => error,
+                });
+            }
+            Err(error) => return Err(error),
+        }
+        match self.transport.held(&session).await {
+            // The hub's refusal stands, whoever closes the client meanwhile.
+            Err(error) if !error.is_hub_refused() && self.transport.closes() != closes => Ok(()),
+            held => held,
+        }
+    }
+
+    /// Emit a bus event, without waiting for an answer to it.
+    ///
+    /// Returning `Ok` means two things: the event was written to the link in
+    /// full, and the hub holds the session it was written on. The second is
+    /// not a given on a link opened a moment ago: after an XX handshake (the
+    /// first connection with a key, or a key the hub has not pinned) the
+    /// hub's refusal arrives only as a close, after this side is done. So on
+    /// a WebSocket whose hub has not answered under the session's keys yet,
+    /// this waits for the close or for the 750 ms in which a close is still
+    /// a refusal ([`REFUSAL_SETTLE`](crate::REFUSAL_SETTLE), counted from the
+    /// end of the handshake). A link past that, one the hub has spoken on,
+    /// one opened with KK, and HTTPS polling, where each send is answered,
+    /// add no wait.
+    ///
+    /// Fails with the refusal when the hub refused the link
+    /// ([`ThalovantError::is_client_key_rejected`] for this client's key,
+    /// [`ThalovantError::is_hub_refused`] for any refusal), and with a
+    /// [`ThalovantError::Connection`] when the link ended otherwise before
+    /// the hub confirmed the session. The event did not reach the hub's bus
+    /// in the first case and may not have in the second. It is never written
+    /// a second time.
+    ///
+    /// What `Ok` cannot say: what the hub did with the event. One it drops
+    /// or denies afterwards, a link that dies with the bytes still on the
+    /// way, and a refusal later than the window all look like success here;
+    /// use [`Client::ask`] when an answer matters. Over MQTT there is no
+    /// close to read, and `Ok` only means the event was written. The same
+    /// holds when the client is closed while this waits: it returns at once.
+    ///
+    /// [`Client::reply`], [`Client::send_utterance`], [`Client::send_action`],
+    /// [`Client::send_code`], [`Client::propagate`], [`Client::escalate`] and
+    /// [`Client::broadcast`] return on the same terms.
     pub async fn emit(&self, event_type: &str, data: Data, context: Context) -> Result<()> {
         if event_type != EVENT_RECOGNIZER_LOOP_UTTERANCE {
             self.connect().await?;
             return self
-                .transport
-                .emit_bus(
+                .publish(self.transport.emit_bus(
                     event_type,
                     data,
                     self.context_with_identity_metadata(context),
-                )
+                ))
                 .await;
         }
         // A fire-and-forget utterance: nothing will wait on it, but the hub may
@@ -429,13 +561,12 @@ impl Client {
         // refused.
         self.connect().await?;
         self.transport.record_untracked_send();
-        self.transport
-            .emit_bus(
-                event_type,
-                data,
-                self.context_with_identity_metadata(context),
-            )
-            .await
+        self.publish(self.transport.emit_bus(
+            event_type,
+            data,
+            self.context_with_identity_metadata(context),
+        ))
+        .await
     }
 
     /// Answer a message the hub sent, back along the route it came.

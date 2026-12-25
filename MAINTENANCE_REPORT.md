@@ -1,3 +1,11 @@
+## 2026-12-24: a send that returns means the hub holds the session
+
+Changed: `src/transport.rs` (`LinkVerdict`, `ConnectionControl::begin_session` and `link_down`, `RuntimeTransport::verdict` and `held`, `WssTransport::next_judged`, the close classification in the WSS reader), `src/client.rs` (`Client::publish`, `emit`, `healthcheck`), `src/hive.rs` (`send_hive`), new tests in `src/transport_sent_tests.rs` (hooked from `src/transport_noise_tests.rs`, whose fake hub now derives the test key once), the evidence hashes and the Python reference digest `afabee10879a` in `contracts/sdk-parity.json`, CHANGELOG, README, FAQ, QUICK_FACTS, AUDIT, SUGGESTIONS. Why: a send made right after connecting returned `Ok` on a link the hub then closed because it had pinned another client key; the event was lost and nothing said so. Fixed first in the Python SDK (thalovant-python-sdk #134), ported from its porting brief.
+
+Verification: the 21 tests of `src/transport_sent_tests.rs` that use only what existed before were run against `main` (7f91fa2) and against this branch; the counts are in the PR. `cargo fmt --check` and `cargo clippy --all-targets --all-features -- -D warnings` clean. Only the touched suites were run locally; the whole suite runs in CI. Not tried against a real hub.
+
+Transparency Report: AI model Claude Fable 5.2 (Claude Code). Actions: read the Python fix and its porting brief, wrote the implementation, the tests, the contract refresh and these notes. Oversight: task set by the owner; CI on the PR; no line-by-line human review.
+
 ## 2026-12-23: a silent WSS link is noticed
 
 Changed: `src/transport.rs` (`WSS_HEARTBEAT`, `WssTransport::next_heard`), `src/session.rs` (`HubSession::ask`, `lost`), five tests in `src/transport_noise_tests.rs`, the evidence hashes in `contracts/sdk-parity.json`, CHANGELOG, README, FAQ, QUICK_FACTS, AUDIT. Why: the Thalovant terminal kept showing a green line after the computer moved to another network, and the next question took its whole timeout to fail. The Python SDK already had a heartbeat of 20 seconds; this one had none.

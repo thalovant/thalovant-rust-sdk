@@ -141,6 +141,15 @@ The hub marked the request handled and said nothing, so there is no reply to ret
 **When is it false?**
 For anything the hub did not say was over (`ovos.utterance.handled` for an ask, `hive.query.complete` for a query): with no speech and no failure, the deadline is a plain timeout. An ask that got speech or a failure still returns that reply or failure. It is false for an intent failure too, which is its own error.
 
+**Why does the first `emit` after connecting take up to 750 ms?**
+The first time a key connects, the hub accepts with silence and refuses by closing the link, a moment after the client is done with the handshake. `emit` (and every other send that waits for no answer) writes the message at once, then waits until the hub has spoken, has kept the link for 750 ms (`REFUSAL_SETTLE`), or has closed it. Before 0.19.17 it returned `Ok` at once, also when the hub then closed the link and the message was lost. A link opened with a key the hub already knows (KK), HTTPS, MQTT and every later send on the same link do not wait. `Client::healthcheck()` waits the same way.
+
+**`emit` failed with "it pinned a different Noise key for this client". Was the event delivered?**
+No. The hub closed the link, so nothing was read from it. `error.is_client_key_rejected()` is true and the message names the folder this client's key is in: another program using the same identity made the first connection with its own key. Point both at the same key folder (`set_noise_state_dir`) or pair again. The SDK never sends the event a second time.
+
+**Does `Ok` from `emit` mean the hub handled the event?**
+No. It means the event was written and the hub holds the connection. A hub can still drop or deny an event without a word, and a refusal that comes more than 750 ms after the handshake is not seen. Use `ask` when the answer matters.
+
 ## Releases and transports
 
 **Why does a test-only change wait for the next release?**
