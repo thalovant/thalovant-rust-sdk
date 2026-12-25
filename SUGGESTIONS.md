@@ -79,3 +79,9 @@
 - **Impact:** medium effort, hub and all SDKs; closes the remaining case.
 
 **Managed hub recovery.** Keep the late-answer and cancellation checks when changing request deadlines.
+
+## A health check that returns the refusal as an error
+
+- **Problem:** `Client::healthcheck()` returns `TransportHealth`, whose fields are public, so a refused link can only be told by the text of `last_error`. A program cannot match on `is_client_key_rejected()` without building the error back from that text. The Python reference raises the refusal from `healthcheck()`.
+- **Proposed solution:** add `Client::confirm() -> Result<TransportHealth>` (connect if needed, wait for the hub's verdict, return the refusal as `Err`), and keep `healthcheck()` as the snapshot it is. Additive; no existing call changes.
+- **Impact:** small. Diagnostic tools get a typed refusal and the key folders (`client_key_folders()`) without parsing a message.

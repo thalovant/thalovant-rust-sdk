@@ -9,6 +9,11 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio_rustls::{rustls::pki_types::PrivatePkcs8KeyDer, TlsAcceptor};
 
+// A send that returns means the hub holds the session: the sends and the
+// health check on a link the hub refuses, keeps, or drops.
+#[path = "transport_sent_tests.rs"]
+mod sent;
+
 fn test_password() -> &'static str {
     static PASSWORD: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     PASSWORD.get_or_init(|| uuid::Uuid::new_v4().to_string())
@@ -66,7 +71,7 @@ impl Responder {
         Self {
             key,
             peer: None,
-            psk: derive_psk(test_password(), "test-hub").unwrap(),
+            psk: Self::password_psk(),
             hello: Map::new(),
             offer: Map::new(),
             handshake: None,
@@ -81,6 +86,12 @@ impl Responder {
             corrupt: HashSet::new(),
             pins_client: false,
         }
+    }
+    /// The key the test password derives, derived once: argon2id at 64 MiB
+    /// is slow in a debug build, and every fake hub starts from it.
+    fn password_psk() -> [u8; 32] {
+        static PSK: std::sync::OnceLock<[u8; 32]> = std::sync::OnceLock::new();
+        *PSK.get_or_init(|| derive_psk(test_password(), "test-hub").unwrap())
     }
     /// The hub's record of this connection's password changed.
     fn set_password(&mut self, password: &str) {

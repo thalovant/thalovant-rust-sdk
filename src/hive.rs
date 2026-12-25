@@ -140,21 +140,22 @@ impl Client {
                 "context": Value::Object(context),
             }),
         );
-        self.transport
-            .send_hive_message(
-                HiveMessage {
-                    msg_type: kind.to_string(),
-                    binary: None,
-                    payload,
-                    metadata: Map::new(),
-                    route: vec![],
-                    node: None,
-                    target_site_id: None,
-                    target_pubkey: None,
-                    source_peer: None,
-                },
-                true,
-            )
-            .await
+        // Sent on the terms of [`Client::emit`]: `Ok` once the hub is known
+        // to hold the session the frame went out on.
+        self.publish(self.transport.send_hive_message(
+            HiveMessage {
+                msg_type: kind.to_string(),
+                binary: None,
+                payload,
+                metadata: Map::new(),
+                route: vec![],
+                node: None,
+                target_site_id: None,
+                target_pubkey: None,
+                source_peer: None,
+            },
+            true,
+        ))
+        .await
     }
 }

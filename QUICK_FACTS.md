@@ -116,3 +116,22 @@ cargo package --allow-dirty --list
 **Managed hub recovery.** `ask` normally waits 12 seconds. Only a matching recovery notice before any answer grants up to 45 additional seconds once. An explicit `RequestOptions.timeout` or cancellation still limits the call. The client never repeats the command.
 
 **A silent WSS link.** The client pings a hub that has said nothing for 20 s and drops the link when nothing comes back within 10 s (`WSS_HEARTBEAT`, `src/transport.rs`). The 10 s count from the ping, which waits for a message being written. `HubSession::ask` returns a connection error once its link has been down for 7 s plus `reply_settle` (or `empty_reply_wait` plus 1 s, if longer), unless its own deadline comes first; the question is not resent.
+
+**A send that returns.** `Ok` from `emit`, `reply`, `send_utterance`, `send_action`, `send_code`, `propagate`, `escalate`, `broadcast` (and `HubSession::emit` / `reply`) means the frame was written once and the hub holds the session (`Client::publish`, `src/client.rs`; `LinkVerdict`, `src/transport.rs`). It does not mean the hub acted on it.
+
+| The hub is known to hold the session when | Wait |
+| :-- | :-- |
+| the handshake was KK | none |
+| a frame from the hub decrypted under the session's keys | until it arrives |
+| the WSS link is still open `REFUSAL_SETTLE` (750 ms) after an XX handshake | up to 750 ms, once per link |
+| HTTPS: every request is answered | none |
+| MQTT: no close to read | none (nothing more is known) |
+
+| The link closed before that | The send fails with |
+| :-- | :-- |
+| code 1000, 1005 or 1008 after XX | `is_client_key_rejected()` (also `is_hub_refused()`) |
+| code 1000, 1005 or 1008 otherwise | `is_hub_refused()` |
+| any other way | `ThalovantError::Connection` |
+| the caller's own `close()` during the wait | nothing: `Ok` |
+
+`Client::healthcheck()` waits for the same signals: a refused link reads `connected: false` with the refusal in `last_error`; an unconfirmed one reads `handshake_complete: false`. No wait is longer than 10.75 s (`VERDICT_WAIT_LIMIT`), and running out of time is an error, never `Ok`.
