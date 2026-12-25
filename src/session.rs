@@ -179,6 +179,13 @@ pub async fn alive(client: &Client) -> bool {
         TransportConnectionPhase::Closed | TransportConnectionPhase::Error
     )
 }
+/// [`alive`] as far as it can be told at once. Over HTTPS and MQTT the answer
+/// waits for a message being written; a link that is only busy is not gone.
+async fn alive_now(client: &Client) -> bool {
+    tokio::time::timeout(Duration::ZERO, alive(client))
+        .await
+        .unwrap_or(true)
+}
 #[derive(Clone, Debug)]
 pub enum HubSessionEvent {
     Message(Event),
@@ -850,7 +857,7 @@ impl HubSession {
                     error,
                     ThalovantError::Runtime(_) | ThalovantError::PolicyDenied { .. }
                 ))
-        }) && !(unsent.noted() && alive(&link).await)
+        }) && !(unsent.noted() && alive_now(&link).await)
         {
             let dropping = self.drop_client(&mut held);
             match question_deadline {
@@ -1221,6 +1228,42 @@ mod tests {
         assert_eq!(builds.load(Ordering::SeqCst), 2);
         assert!(session.held());
         session.close().await.unwrap();
+    }
+
+    /// Over HTTPS and MQTT the state of the link is told only when no message
+    /// is being written. A question that was not sent does not wait for that.
+    #[tokio::test]
+    async fn an_unsent_question_returns_while_its_link_is_busy() {
+        let client = client();
+        let crate::transport::RuntimeTransport::Http(http) = client.transport.clone() else {
+            panic!("an HTTPS client")
+        };
+        let session = HubSession::new(
+            move || {
+                let client = client.clone();
+                async move { Ok(client) }
+            },
+            HubSessionPolicy::default(),
+        )
+        .unwrap();
+        session.call(|_| async { Ok(()) }).await.unwrap();
+        let asking = session.call_within(None, |_, _, unsent| async move {
+            // Another message takes the link while this one is in line.
+            let (locked, taken) = tokio::sync::oneshot::channel();
+            tokio::spawn(async move {
+                let _writing = http.lock_link_for_test().await;
+                let _ = locked.send(());
+                std::future::pending::<()>().await;
+            });
+            taken.await.unwrap();
+            unsent.note();
+            Err::<(), _>(ThalovantError::Timeout("not sent".into()))
+        });
+        let result = tokio::time::timeout(Duration::from_secs(2), asking)
+            .await
+            .expect("it waited for the other message");
+        assert!(result.unwrap_err().is_timeout());
+        assert!(session.held(), "the link is kept");
     }
 
     #[tokio::test]
