@@ -33,6 +33,7 @@ jobs:
     needs: sdk-parity
     name: Build and publish
     runs-on: ubuntu-latest
+    timeout-minutes: 70
     environment:
       name: crates
       url: https://crates.io/crates/thalovant
