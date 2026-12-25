@@ -1,3 +1,11 @@
+## 2026-12-25: five more sign-in errors keep Retry-After
+
+Changed: `src/control.rs` (`ControlPlane::device_token_once`), `src/control/browser_login.rs` (`native_sign_in_config`), two tests in `src/control/browser_login_tests.rs`, CHANGELOG, the evidence hashes in `contracts/sdk-parity.json`. Why: two comments of the automated review were left on #105, which was closed when #107 replaced it, and #107 has the same gaps. The third, an unused `send_request`, is gone since #107.
+
+Verification: both tests fail without the change and pass with it; `cargo fmt --check` and `cargo clippy --all-targets --all-features -- -D warnings`. The whole suite runs in CI. Not tried against the real API.
+
+Transparency Report: AI model Claude Opus 5.6 (Claude Code). Actions: implementation, tests and these notes. Oversight: task set by the owner; CI on the PR; no line-by-line human review.
+
 ## 2026-12-25: an unsent question does not wait for another message
 
 Changed: `src/session.rs` (`alive_now`, used by `HubSession::call_within`), a test-only lock in `src/transport.rs`, CHANGELOG, the evidence hashes in `contracts/sdk-parity.json`. Why: the automated review of #121 pointed out that `alive` reads the noise state, whose lock a message over HTTPS or MQTT holds while it is written. A question whose time was already over then waited for that message.

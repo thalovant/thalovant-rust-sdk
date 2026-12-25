@@ -703,6 +703,45 @@ async fn a_limited_device_login_poll_keeps_its_retry_after() {
     assert_eq!(error.retry_after(), Some(Duration::from_secs(7)));
 }
 
+#[tokio::test]
+async fn every_device_login_answer_keeps_its_retry_after() {
+    for code in [
+        "authorization_pending",
+        "slow_down",
+        "access_denied",
+        "expired_token",
+    ] {
+        let body = format!(r#"{{"error":"{code}"}}"#);
+        let api = Api::start(Arc::new(move |_: &str, _: &str, _: &str| {
+            Reply::Limited(400, body.clone(), 7)
+        }))
+        .await;
+        let error = plane(&api)
+            .device_token_once("dc", Duration::from_secs(5))
+            .await
+            .expect_err(code);
+        assert!(!matches!(error, ThalovantError::ApiResponse { .. }));
+        assert_eq!(error.retry_after(), Some(Duration::from_secs(7)), "{code}");
+    }
+}
+
+#[tokio::test]
+async fn an_api_without_browser_sign_in_keeps_its_retry_after() {
+    let api = Api::start(Arc::new(|_: &str, _: &str, _: &str| {
+        Reply::Limited(404, r#"{"detail":"Not Found"}"#.into(), 7)
+    }))
+    .await;
+    let error = plane(&api)
+        .browser_login(BrowserLoginOptions {
+            open_browser: false,
+            ..Default::default()
+        })
+        .await
+        .expect_err("not offered");
+    assert_eq!(error.status_code(), Some(404));
+    assert_eq!(error.retry_after(), Some(Duration::from_secs(7)));
+}
+
 #[test]
 fn the_scrub_keeps_the_header_wait() {
     let mut body = Map::new();

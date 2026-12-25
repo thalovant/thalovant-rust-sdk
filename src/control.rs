@@ -1020,7 +1020,9 @@ impl ControlPlane {
             .map(str::to_string);
         let status_code = status.as_u16();
         let problem = match parsed {
-            Some(Value::Object(map)) => Some(Box::new(ApiProblem::from(map))),
+            Some(Value::Object(map)) => Some(Box::new(
+                ApiProblem::from(map).with_header_wait(header_wait),
+            )),
             _ => None,
         };
         match error.as_deref() {

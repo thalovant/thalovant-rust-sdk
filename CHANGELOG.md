@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.19.21 — Unreleased
+
+- **Five more sign-in errors keep the API's `Retry-After`.** `ThalovantError::retry_after()` was `None` for `DeviceLoginPending`, `DeviceLoginDenied` and `DeviceLoginExpired`, and for the 404 of an API that offers no browser sign-in, even when the answer named a wait in its header. `poll_device_login` still waits by the login's own interval, as before (`ControlPlane::device_token_once`, `native_sign_in_config`). Found by the automated review of #105, which #107 replaced.
+
 ## 0.19.20 — Unreleased
 
 - **`HubSession::ask` returns in time over HTTPS and MQTT too.** After a question that was never written, the session asks whether its link is still up. Over HTTPS and MQTT that answer waited for the message being written, up to its whole send timeout, so a question with half a second could take many. The session now takes a busy link for one that is up (`alive_now` in `src/session.rs`). WSS was not affected. No signature changed. Found by the automated review of #121. Test: `an_unsent_question_returns_while_its_link_is_busy`.
