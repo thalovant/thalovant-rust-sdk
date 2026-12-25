@@ -1,3 +1,11 @@
+## 2026-12-25: an unsent question does not wait for another message
+
+Changed: `src/session.rs` (`alive_now`, used by `HubSession::call_within`), a test-only lock in `src/transport.rs`, CHANGELOG, the evidence hashes in `contracts/sdk-parity.json`. Why: the automated review of #121 pointed out that `alive` reads the noise state, whose lock a message over HTTPS or MQTT holds while it is written. A question whose time was already over then waited for that message.
+
+Verification: the new test fails with the old call (it is still waiting after 2 seconds) and passes here; `cargo fmt --check` and `cargo clippy --all-targets --all-features -- -D warnings`. The whole suite runs in CI. Not tried against a real hub. A link that has died but is still busy is kept for now; the next call finds it and replaces it.
+
+Transparency Report: AI model Claude Opus 5.6 (Claude Code). Actions: implementation, test and these notes. Oversight: task set by the owner; CI on the PR; no line-by-line human review.
+
 ## 2026-12-25: the automated review comments still open on merged pull requests
 
 Seventeen threads were left open on #96, #101, #108, #109, #111, #112, #113, #114, #116 and #118. Each was checked against `main` (b04f46d); most were fixed by later changes. What was still true is fixed here.

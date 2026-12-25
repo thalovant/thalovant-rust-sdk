@@ -1410,6 +1410,12 @@ struct HttpTransportState {
 }
 
 impl HttpTransport {
+    /// The lock a message holds while it is written.
+    #[cfg(test)]
+    pub(crate) async fn lock_link_for_test(&self) -> impl Drop + '_ {
+        self.state.noise.lock().await
+    }
+
     pub fn new(identity: Identity) -> Self {
         Self::with_options(identity, DEFAULT_USER_AGENT, Duration::from_secs(1))
     }

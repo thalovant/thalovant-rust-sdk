@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.19.20 — Unreleased
+
+- **`HubSession::ask` returns in time over HTTPS and MQTT too.** After a question that was never written, the session asks whether its link is still up. Over HTTPS and MQTT that answer waited for the message being written, up to its whole send timeout, so a question with half a second could take many. The session now takes a busy link for one that is up (`alive_now` in `src/session.rs`). WSS was not affected. No signature changed. Found by the automated review of #121. Test: `an_unsent_question_returns_while_its_link_is_busy`.
+
 ## 0.19.19 — Unreleased
 
 Read first: a `HubSession` now drops the future of your connection factory when the session is closed, or when the question that started it runs out of time. The built-in factories clean up after themselves; one of your own must be safe to cancel, as `HubSession` already asked.
