@@ -9,6 +9,9 @@ Still open:
 - A sleep during a question is told by the question's own failure or the ping, not by the clock.
 - A new network that gives the same address (two home routers handing out the same one) is not noticed; the ping is.
 - The other SDKs have no such check (`SUGGESTIONS.md`).
+## 2026-12-25: open, `sign_ins_run_their_vectors` fails at times on macOS
+
+`tests/browser_login.rs:741` compares what a sign-in produced with its vector. On 2026-12-25 the macOS job failed twice at the same minute, on pull request #126 (run 51834904338) and on `main` (run 51834668741, commit 5c55095), while the same commit had passed on macOS half an hour earlier (#124). In both failures one value differed: `closed` was `false` where the vector expects `true`. `closed` comes from `refused(port)` (`tests/browser_login.rs:563`), one `TcpStream::connect` to the sign-in listener's port right after the sign-in ended. Not investigated further: either the listener is released a moment after `browser_login` returns, or the freed port was taken again by another test of the same binary. Linux, Windows and the minimum-Rust job passed in both runs. Over the day: one failure in ten macOS runs with the default build, two in three with tests built at `opt-level = 2` (pull request #126), which is why `.github/workflows/ci.yml` keeps the default build on macOS. `LoopbackListener::close` (`src/loopback.rs`) drops the listener before `browser_login` returns, which points at the second cause: the port is free, and another test of the same binary binds it before `refused` connects.
 
 ## 2026-12-25: fixed, a session's question could outlast its timeout
 
@@ -45,7 +48,6 @@ A question asked while the link was down, or whose link died before its first by
 ## 2026-12-15: fixed, default port 443 differed from every other SDK
 
 A hand-written identity with a host and no port got 443 here and 5679 elsewhere, and `hub_http_port` was ignored. `DEFAULT_PORT` (`src/identity.rs`) is now 5679 and the alias is read. Behaviour change for such identities; sign-in identities name their port.
-
 
 ## 2026-12-15: known trade-off, slashless special-scheme text loses what precedes `@`
 
