@@ -117,6 +117,8 @@ cargo package --allow-dirty --list
 
 **A silent WSS link.** The client pings a hub that has said nothing for 20 s and drops the link when nothing comes back within 10 s (`WSS_HEARTBEAT`, `src/transport.rs`). The 10 s count from the ping, which waits for a message being written. `HubSession::ask` returns a connection error once its link has been down for 7 s plus `reply_settle` (or `empty_reply_wait` plus 1 s, if longer), unless its own deadline comes first; the question is not resent.
 
+**A computer that moved.** `HubSession::run` replaces the link when the computer slept (a 2 s look took over 20 s by the wall clock) or its outgoing IPv4 or IPv6 address changed (`Moves`, `src/moves.rs`), not under a question; with no link it dials at once and restarts the waits. `HubSession::reply` does not wait for a question; `emit` and `connect` do. `HubSession::downgrade` gives a `WeakHubSession` for handlers.
+
 **A send that returns.** `Ok` from `emit`, `reply`, `send_utterance`, `send_action`, `send_code`, `propagate`, `escalate`, `broadcast` (and `HubSession::emit` / `reply`) means the frame was written once and the hub holds the session (`Client::publish`, `src/client.rs`; `LinkVerdict`, `src/transport.rs`). It does not mean the hub acted on it.
 
 | The hub is known to hold the session when | Wait |

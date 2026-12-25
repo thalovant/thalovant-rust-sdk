@@ -632,6 +632,24 @@ MIT. See [LICENSE](LICENSE).
 
 On WSS, a hub that has said nothing for 20 seconds is pinged, and the connection is dropped when nothing comes back within 10 seconds. `HubSession::run()` then connects again. A question waiting on that connection fails with a connection error soon after, instead of at the end of its timeout, and is never sent again.
 
+`HubSession::run()` does not wait for that when the computer has slept or changed network: it replaces the link within about 2 seconds, or once the question under way is over. It looks at the addresses the computer goes out from and at its clock; nothing is sent.
+
+## A hub that asks during a question
+
+`HubSession::reply` answers at once, also while `ask` waits: the hub may need that reply for its answer. A handler that needs its own session keeps a weak handle, or the session and its link stay open until `close()`:
+
+```rust
+let weak = session.downgrade();
+session.on("my.request", move |event| {
+    let session = weak.upgrade();
+    async move {
+        if let Some(session) = session {
+            let _ = session.reply(&event, "my.response", Default::default()).await;
+        }
+    }
+})?;
+```
+
 ## A send that returns
 
 Caveats first. `Ok` from a send that waits for no answer (`emit`, `reply`, `send_utterance`, `send_action`, `send_code`, `propagate`, `escalate`, `broadcast`) means the message was written and the hub holds the connection. It does not mean the hub acted on it: a hub can take an event and drop or deny it without a word, so use `ask` when the answer matters. A refusal that comes later than 750 ms after the handshake is not seen. Over MQTT there is no close to read, and `Ok` only means the message was written. The same when your program closes the client while the send waits: it returns `Ok` at once, with no word from the hub.

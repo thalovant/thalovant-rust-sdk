@@ -1,8 +1,18 @@
 # Audit
 
+## 2026-12-25: fixed, a reply waited for the question it was part of, and a move was noticed late
+
+`HubSession::reply` (`src/session.rs`) took the session's lock, which a question holds until its answer, so a hub that asked something for that answer (`answer_home_requests` in `src/home.rs` among them) heard back only once the question had ended. It now goes over the link held at that moment. `HubSession::run` had no sign of a sleep or a new network but the unanswered ping, 30 s later; `src/moves.rs` looks for both. Tests: `a_reply_does_not_wait_for_the_question_that_holds_the_session`, `run_replaces_a_link_the_computer_moved_away_from`, `run_replaces_a_link_the_computer_slept_on`, `a_move_does_not_take_the_link_from_under_a_question`, `a_new_network_is_tried_at_once_and_from_the_first_step`.
+
+Still open:
+
+- A sleep during a question is told by the question's own failure or the ping, not by the clock.
+- A new network that gives the same address (two home routers handing out the same one) is not noticed; the ping is.
+- The other SDKs have no such check (`SUGGESTIONS.md`).
 ## 2026-12-25: open, `sign_ins_run_their_vectors` fails at times on macOS
 
 `tests/browser_login.rs:741` compares what a sign-in produced with its vector. On 2026-12-25 the macOS job failed twice at the same minute, on pull request #126 (run 51834904338) and on `main` (run 51834668741, commit 5c55095), while the same commit had passed on macOS half an hour earlier (#124). In both failures one value differed: `closed` was `false` where the vector expects `true`. `closed` comes from `refused(port)` (`tests/browser_login.rs:563`), one `TcpStream::connect` to the sign-in listener's port right after the sign-in ended. Not investigated further: either the listener is released a moment after `browser_login` returns, or the freed port was taken again by another test of the same binary. Linux, Windows and the minimum-Rust job passed in both runs.
+||||||| 5c55095
 
 ## 2026-12-25: fixed, a session's question could outlast its timeout
 
@@ -10,7 +20,7 @@
 
 Still open:
 
-- `HubSession::emit`, `reply` and `connect` have no deadline: they wait for whoever holds the session, a question included.
+- `HubSession::emit` and `connect` have no deadline: they wait for whoever holds the session, a question included (`reply` too until 0.19.22).
 - Only whole messages count as heard on WSS (entry of 2026-12-23): a hub message that takes more than 30 s to arrive drops the link, which is then made again. Reading progress inside a frame would need a layer under the WebSocket library, for links slower than about 2 KB/s.
 
 ## 2026-12-25: fixed, a send was judged by a session that had not carried it

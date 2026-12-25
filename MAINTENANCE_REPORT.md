@@ -1,3 +1,10 @@
+## 2026-12-25: a session follows a sleep and a new network, and replies during a question
+
+Changed: `src/moves.rs` (new), `src/session.rs` (`HubSession::run`, `reply`, `downgrade`, `WeakHubSession`, `LinkSupervisor::moved`), `src/lib.rs`, README, FAQ, QUICK_FACTS, AUDIT, SUGGESTIONS, CHANGELOG, `contracts/sdk-parity.json`. Why: thalo, the terminal, had this code of its own, with a copy of `connect_for_session` beside it; every app built on `HubSession` needs it.
+
+Verification: nine new tests beside the code; `cargo fmt --check`, clippy with `-D warnings`, the whole suite, and the parity check against thalovant-python-sdk main. With thalo built on this branch and connected to a real hub from a private network on Linux: a new link 1.3 s after the address changed, and 0.06 s after the process had been stopped for 25 s (three runs of three; the first version of this change missed it, because the probe was due at the same moment: `run_replaces_a_link_the_computer_slept_on`). A hub's request during a question was answered. Not tried: a real suspend, macOS, Windows.
+
+Transparency Report: AI model Claude Opus 5.6 (Claude Code). Actions: implementation, tests and these notes. Oversight: task set by the owner; CI on the PR; no line-by-line human review.
 ## 2026-12-25: CI tests built optimized, dependencies kept, audit tool prebuilt
 
 Changed: `.github/workflows/ci.yml`, and the test step of `auto-release.yml` and `publish.yml`. No source, no `Cargo.toml`. Why: the pull request checks took about 24 minutes, nearly all of it in `cargo test` (670 s on Linux, 1,028 s on macOS, 1,202 s on Windows, 1,101 s on the minimum Rust), running Argon2 and other cryptography unoptimized. The tests now build with `opt-level = 2`, set from the workflow's environment; debug assertions and overflow checks stay on. `Swatinem/rust-cache` keeps compiled dependencies (only `main` writes it), and `cargo-audit` 0.22.2 comes as the released binary instead of 130 s of compiling.
@@ -5,6 +12,7 @@ Changed: `.github/workflows/ci.yml`, and the test step of `auto-release.yml` and
 Verification: pull request #126's own run, with nothing cached yet: minimum Rust 20.4 to 5.7 min, Linux 16.2 to 6.4 min, Windows 21.9 to 14.1 min, audit 2.5 min to 16 s. Not covered: the release workflows were not run; their test step carries the same two settings. `sign_ins_run_their_vectors` (`tests/browser_login.rs`) failed on macOS in that run and in the run of `main` at the same time (`closed` was false, expected true); it is recorded in AUDIT.md and is not caused by this change.
 
 Transparency Report: AI model Claude Fable 5.2 (Claude Code). Actions: workflow changes and these notes. Oversight: task set by the owner; CI on the PR; no line-by-line human review.
+||||||| 5c55095
 
 ## 2026-12-25: four more sign-in errors keep Retry-After
 
