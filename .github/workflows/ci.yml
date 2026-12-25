@@ -7,6 +7,11 @@ on:
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+  # The tests spend their time in Argon2 and the other cryptography, which an
+  # unoptimized build runs many times slower. Tests are built optimized; debug
+  # assertions and overflow checks are separate settings and stay on.
+  CARGO_PROFILE_DEV_OPT_LEVEL: 2
+  CARGO_PROFILE_TEST_OPT_LEVEL: 2
 
 permissions:
   contents: read
@@ -30,6 +35,11 @@ jobs:
       - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable
         with:
           components: clippy, rustfmt
+      # Compiled dependencies are kept from one run to the next. Only main
+      # writes the cache; pull requests read it.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo fmt --check
       - run: cargo clippy --all-targets --all-features -- -D warnings
       # Limit expensive Argon2 fixtures competing for CPU on smaller runners.
@@ -44,6 +54,11 @@ jobs:
       - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable
         with:
           toolchain: "1.88.0"
+      # Compiled dependencies are kept from one run to the next. Only main
+      # writes the cache; pull requests read it.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       # No Cargo.lock is committed, so this job resolves dependencies fresh.
       # Without MSRV-aware resolution it takes the newest release of each,
       # and one that raises its own rust-version past ours (uuid 1.27.0 needs
@@ -62,5 +77,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable
       - run: cargo generate-lockfile
-      - run: cargo install cargo-audit --version 0.22.2 --locked --no-default-features
+      # The released binary, checked against the checksum the action records,
+      # instead of two minutes compiling it.
+      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+        with:
+          tool: cargo-audit@0.22.2
       - run: cargo audit
