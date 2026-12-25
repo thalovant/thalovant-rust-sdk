@@ -1,3 +1,11 @@
+## 2026-12-25: a session follows a sleep and a new network, and replies during a question
+
+Changed: `src/moves.rs` (new), `src/session.rs` (`HubSession::run`, `reply`, `downgrade`, `WeakHubSession`, `LinkSupervisor::moved`), `src/lib.rs`, README, FAQ, QUICK_FACTS, AUDIT, SUGGESTIONS, CHANGELOG, `contracts/sdk-parity.json`. Why: thalo, the terminal, had this code of its own, with a copy of `connect_for_session` beside it; every app built on `HubSession` needs it.
+
+Verification: nine new tests beside the code; `cargo fmt --check`, clippy with `-D warnings`, the whole suite, and the parity check against thalovant-python-sdk main. With thalo built on this branch and connected to a real hub from a private network on Linux: a new link 1.3 s after the address changed, and 0.06 s after the process had been stopped for 25 s (three runs of three; the first version of this change missed it, because the probe was due at the same moment: `run_replaces_a_link_the_computer_slept_on`). A hub's request during a question was answered. Not tried: a real suspend, macOS, Windows.
+
+Transparency Report: AI model Claude Opus 5.6 (Claude Code). Actions: implementation, tests and these notes. Oversight: task set by the owner; CI on the PR; no line-by-line human review.
+
 ## 2026-12-25: four more sign-in errors keep Retry-After
 
 Changed: `src/control.rs` (`ControlPlane::device_token_once`), `src/control/browser_login.rs` (`native_sign_in_config`), two tests in `src/control/browser_login_tests.rs`, CHANGELOG, the evidence hashes in `contracts/sdk-parity.json`. Why: two comments of the automated review were left on #105, which was closed when #107 replaced it, and #107 has the same gaps. The third, an unused `send_request`, is gone since #107.

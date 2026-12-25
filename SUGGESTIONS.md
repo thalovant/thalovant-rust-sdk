@@ -85,3 +85,9 @@
 - **Problem:** `Client::healthcheck()` returns `TransportHealth`, whose fields are public, so a refused link can only be told by the text of `last_error`. A program cannot match on `is_client_key_rejected()` without building the error back from that text. The Python reference raises the refusal from `healthcheck()`.
 - **Proposed solution:** add `Client::confirm() -> Result<TransportHealth>` (connect if needed, wait for the hub's verdict, return the refusal as `Err`), and keep `healthcheck()` as the snapshot it is. Additive; no existing call changes.
 - **Impact:** small. Diagnostic tools get a typed refusal and the key folders (`client_key_folders()`) without parsing a message.
+
+## 8. Notice a sleep or a new network in every SDK
+
+- **Problem:** since 0.19.22 `HubSession::run` replaces its link when the computer slept or changed network (`src/moves.rs`). The other SDKs wait for their ping to go unanswered, about 30 seconds, during which nothing the hub says arrives.
+- **Proposed solution:** port `Moves` to the Python reference first (its `HubSession.run` has the same shape), then to the others. On phones, take the system's own notice (`NWPathMonitor`, `ConnectivityManager`) instead of looking every 2 seconds.
+- **Impact:** apps on laptops and phones hear alarms and answers again within seconds of waking up. A shared vector file could hold the rules: once per move, not under a question, waits start afresh.

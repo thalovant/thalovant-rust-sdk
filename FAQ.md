@@ -6,6 +6,9 @@ If the link was up and drops, `Client::ask_with_options()` (`src/client.rs`, `sr
 **How long until a dead connection is noticed?**
 On WSS, about 30 seconds with nothing asked (longer while a message is still being written): a hub that has said nothing for 20 seconds is pinged, and the link is dropped 10 seconds later when nothing comes back (`WSS_HEARTBEAT` in `src/transport.rs`). A closed socket is noticed at once. `HubSession::run()` then connects again; a question that was waiting fails with a connection error and is not resent.
 
+**And after a sleep or on another network?**
+`HubSession::run()` replaces the link within about 2 seconds, without waiting for the ping (`src/moves.rs`), or once the question under way is over. `Client` alone does not.
+
 ## Is intercom a safety system, and why is there no `intercom()` method?
 It is announce-only text spoken by each speaker's own text-to-speech, and **not a certified safety system**: it does not replace smoke or CO alarms, medical alert devices or emergency services. The mesh already has an `intercom` frame, so the HTTP calls are `announce`, `get_announcement`, `list_announcements` and `*_intercom_*`. The API does not store the text (a keyed hash and the length only), and intercom does not record or store speech; while an alert sounds it only checks whether a reply is an acknowledgement.
 

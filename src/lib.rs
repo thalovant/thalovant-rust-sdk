@@ -18,6 +18,7 @@ pub mod identity;
 pub mod intents;
 pub mod intercom;
 mod loopback;
+mod moves;
 pub mod native_auth;
 pub mod noise;
 pub mod noise_store;
@@ -123,6 +124,6 @@ pub use inventory::{
 pub mod session;
 pub use session::{
     hub_hostname, HandlerId, HubSession, HubSessionEvent, HubSessionPolicy, LinkDecision,
-    LinkOutcome, LinkSupervisor, OriginAttempt, OriginPreference, DEFAULT_REFUSAL_GRACE,
-    DEFAULT_SETTLE_WINDOW,
+    LinkOutcome, LinkSupervisor, OriginAttempt, OriginPreference, WeakHubSession,
+    DEFAULT_REFUSAL_GRACE, DEFAULT_SETTLE_WINDOW,
 };

@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.19.22 — Unreleased
+
+Read first: `HubSession::run()` now looks every 2 seconds at the addresses the computer goes out from. Nothing is sent. Another address, a renewed temporary IPv6 one included, replaces the link once.
+
+- **`HubSession::run()` connects again as soon as the computer wakes up or changes network.** The link is gone then, but nothing says so: it took about 30 seconds for the ping to go unanswered. The link is now replaced within about 2 seconds, or when the question under way is over. With no link, a new network is tried at once and the waits start again from the first one (`src/moves.rs`, `HubSession::run`).
+- **`HubSession::reply` no longer waits for the question under way.** What a hub asks during a question can be part of its answer, such as the volume or a light in the home: `answer_home_requests` could not answer until the question had ended. Same as the Python SDK. `emit` and `connect` still wait.
+- **New: `HubSession::downgrade()` and `WeakHubSession`,** for a handler that needs its own session. One that keeps the session itself keeps its link open until `close()`.
+- No signature changed. The other SDKs do not notice a sleep or a new network yet. Tests: `src/session.rs`, `src/moves.rs`.
+
 ## 0.19.21 — Unreleased
 
 - **Four more sign-in errors keep the API's `Retry-After`.** `ThalovantError::retry_after()` was `None` for `DeviceLoginPending`, `DeviceLoginDenied` and `DeviceLoginExpired`, and for the 404 of an API that offers no browser sign-in, even when the answer named a wait in its header. The built-in device login still waits by the login's own interval between two polls, as before (`ControlPlane::device_token_once`, `native_sign_in_config`). Found by the automated review of #105, which #107 replaced.
