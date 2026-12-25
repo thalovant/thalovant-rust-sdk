@@ -626,7 +626,7 @@ MIT. See [LICENSE](LICENSE).
 
 ## Waiting during managed hub recovery
 
-`ask` normally waits 12 seconds. Only a matching recovery notice before any answer grants up to 45 additional seconds once. An explicit `RequestOptions.timeout` or cancellation still limits the call. The client never repeats the command.
+`ask` normally waits 12 seconds. Only a matching recovery notice before any answer grants up to 45 additional seconds once. An explicit `RequestOptions.timeout` or cancellation still limits the call: on a `HubSession` too it covers waiting for the session, connecting, sending and collecting. The client never repeats the command.
 
 ## A network that goes silent
 

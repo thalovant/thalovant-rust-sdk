@@ -367,6 +367,7 @@ impl Client {
         cause: ThalovantError,
     ) -> Result<()> {
         let stopped = || self.transport.closes() != closes;
+        let proof = self.transport.link_proven();
         if !worth_waiting_for(&cause) || stopped() || Instant::now() >= deadline {
             return Err(cause);
         }
@@ -377,22 +378,16 @@ impl Client {
                 Err(()) => return Err(last),
                 Ok(false) => {
                     if wait.whole {
-                        self.transport.set_link_proven(false);
+                        self.transport.link_not_back_since(proof);
                     }
                     return Err(last);
                 }
                 Ok(true) => {}
             }
             let budget = wait.send_by.saturating_duration_since(Instant::now());
-            match timeout_at(wait.send_by, self.connect_with_timeout(budget)).await {
-                Ok(Ok(())) => {
-                    if stopped() {
-                        // close() ran while this attempt was connecting.
-                        let _ = self.transport.disconnect().await;
-                        return Err(last);
-                    }
-                    return Ok(());
-                }
+            let attempt = self.transport.connect_unless_closed(budget, Some(closes));
+            match timeout_at(wait.send_by, attempt).await {
+                Ok(Ok(())) => return Ok(()),
                 Ok(Err(error)) if !worth_waiting_for(&error) => return Err(error),
                 Ok(Err(error)) if !wait.expired() => last = error,
                 _ => {}
@@ -486,7 +481,7 @@ impl Client {
             session: self.transport.verdict(),
             closes: self.transport.closes(),
         };
-        let (written, carrier) = carried(write).await;
+        let (written, carrier) = carried(None, write).await;
         // A close counts from the start of the send, unless the link has moved
         // on: one that ended an earlier session says nothing about this one.
         let Carried { session, closes } = carrier
@@ -725,15 +720,18 @@ impl Client {
         options: AskOptions,
         hints: crate::RequestContextOptions,
     ) -> Result<Reply> {
-        self.ask_until(text, options, hints, None).await
+        self.ask_until(text, options, hints, None, None).await
     }
 
+    /// `wait` is the window a session already opened for this question: what
+    /// is left of it is all this layer may spend on the link.
     pub(crate) async fn ask_until(
         &self,
         text: &str,
         mut options: AskOptions,
         hints: crate::RequestContextOptions,
         session_deadline: Option<Instant>,
+        mut wait: Option<QuestionWait>,
     ) -> Result<Reply> {
         options.request.context = crate::request_context(options.request.context.as_ref(), &hints);
         let prompt = text.trim();
@@ -756,11 +754,11 @@ impl Client {
         let _reservation = self.transport.reserve_reply(false, &request_id)?;
         // A link that was up and dropped is waited for, briefly: see `question`.
         let closes = self.transport.closes();
-        let proven = self.transport.link_proven();
-        let mut wait: Option<QuestionWait> = None;
+        let proven = self.transport.link_proven() != 0;
+        let connect_by = wait.as_ref().map_or(deadline, |wait| wait.send_by);
         let connected = timeout_at(
-            deadline,
-            self.connect_with_timeout(deadline.saturating_duration_since(Instant::now())),
+            connect_by,
+            self.connect_with_timeout(connect_by.saturating_duration_since(Instant::now())),
         )
         .await
         .map_err(|_| ThalovantError::Timeout("utterance handling timed out".into()))?;
@@ -800,24 +798,23 @@ impl Client {
                 {
                     return Err(not_back_in_time());
                 }
-                let before = self.transport.writes_begun();
-                let sent = self
-                    .transport
-                    .emit_bus(
+                let send_by = wait.as_ref().map_or(deadline, |wait| wait.send_by);
+                let sent = crate::transport::carried(
+                    Some(send_by),
+                    self.transport.emit_bus(
                         EVENT_RECOGNIZER_LOOP_UTTERANCE,
                         utterance_payload(prompt, lang),
                         sent_context.clone(),
-                    )
-                    .await;
+                    ),
+                )
+                .await;
                 match sent {
                     // Only a send that wrote nothing is tried again. A timeout
                     // may still have a write under way, so it is not.
-                    Err(error @ ThalovantError::Connection(_))
-                        if self.transport.writes_begun() == before =>
-                    {
+                    (Err(error @ ThalovantError::Connection(_)), None) => {
                         self.reach_link(&mut wait, closes, deadline, error).await?;
                     }
-                    other => return other,
+                    (sent, _) => return sent,
                 }
             }
         };

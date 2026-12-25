@@ -240,7 +240,7 @@ pub fn endpoint_from_domain(domain: &str, protocol: HubProtocol) -> Option<Strin
 
 pub fn endpoint_base(master: &str, default_port: u16, default_path: &str) -> String {
     if let Ok(mut url) = reqwest::Url::parse(master) {
-        if url.port().is_none() {
+        if url.port().is_none() && !states_port(master) {
             let _ = url.set_port(Some(default_port));
         }
         url.set_path(&join_url_path(url.path(), default_path));
@@ -254,6 +254,22 @@ pub fn endpoint_base(master: &str, default_port: u16, default_path: &str) -> Str
         default_port,
         default_path
     )
+}
+
+/// Whether the URL `master` names a port itself. Read from its text: a parsed
+/// URL no longer shows one that is its scheme's default (`https://host:443`).
+fn states_port(master: &str) -> bool {
+    let Some(prefix) = url_prefix().find(master) else {
+        return false;
+    };
+    let rest = &master[prefix.end()..];
+    let authority = &rest[..rest.find(['/', '\\', '?', '#']).unwrap_or(rest.len())];
+    let host = authority.rsplit('@').next().unwrap_or(authority);
+    // Past an IPv6 literal, whose own colons are no port.
+    let after = host.rsplit(']').next().unwrap_or(host);
+    after
+        .rsplit_once(':')
+        .is_some_and(|(_, port)| !port.is_empty())
 }
 
 fn first_value<'a>(
@@ -336,9 +352,10 @@ fn replace_any_prefix(value: &str, replacements: &[(&str, &str)]) -> String {
 /// host or a broken IPv6 literal does not make the value unparseable and so
 /// unredacted, and nothing gains or loses a trailing slash. The authority
 /// follows `scheme:` and one or more slashes or backslashes, or `//` with no
-/// scheme, after any leading whitespace, and a copy without tabs and newlines
-/// is read too, as the WHATWG URL parser reads them all. A value with no
-/// userinfo, or that is no URL, is returned exactly as given. As
+/// scheme, after any leading spaces and control characters, and a copy
+/// without tabs and newlines is read too, as the WHATWG URL parser reads them
+/// all. A value with no userinfo, or that is no URL (a path on a Windows
+/// drive among them), is returned exactly as given. As
 /// thalovant-python-sdk 0.14.2's `_redact_credentials` cuts it.
 pub(crate) fn redact_endpoint_credentials(endpoint: &str) -> String {
     if let Some((from, to)) = userinfo_span(endpoint) {
@@ -365,12 +382,13 @@ pub(crate) fn redact_endpoint_credentials(endpoint: &str) -> String {
     endpoint.to_string()
 }
 
-/// What precedes a URL's authority: after any leading whitespace, `scheme:` and
+/// What precedes a URL's authority: after any leading spaces and control
+/// characters (a URL reader trims them all), `scheme:` and
 /// slashes or backslashes (none needed for a special scheme), or `//` with no scheme.
 fn url_prefix() -> &'static regex::Regex {
     static PREFIX: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     PREFIX.get_or_init(|| {
-        regex::Regex::new(r"^[ \t\r\n]*(?:([A-Za-z][A-Za-z0-9+.\-]*):[/\\]*|//)")
+        regex::Regex::new(r"^[\x00-\x20]*(?:([A-Za-z][A-Za-z0-9+.\-]*):[/\\]*|//)")
             .expect("the URL prefix pattern compiles")
     })
 }
@@ -390,6 +408,14 @@ fn userinfo_span(value: &str) -> Option<(usize, usize)> {
             "http" | "https" | "ws" | "wss" | "ftp" | "file"
         )
     });
+    // `C:\Users\me@corp` is a path on a Windows drive, not a URL: no scheme is
+    // one letter, and only `c://` is read as one all the same.
+    if captures
+        .get(1)
+        .is_some_and(|scheme| scheme.len() == 1 && !value[scheme.end()..].starts_with("://"))
+    {
+        return None;
+    }
     // A special scheme needs no slash (`https:user:pw@host` is `https://user:pw@host` to
     // a URL reader); any other scheme needs at least one slash or backslash.
     if !special && captures.get(0)?.as_str().ends_with(':') {
@@ -415,6 +441,39 @@ fn join_url_path(base: &str, extra: &str) -> String {
         String::new()
     } else {
         format!("/{path}")
+    }
+}
+
+#[cfg(test)]
+mod stated_ports {
+    use super::endpoint_base;
+
+    #[test]
+    fn a_port_the_url_states_is_kept_and_the_default_fills_in_only_when_none_is() {
+        for (master, expected) in [
+            // The scheme's own port, which a parsed URL does not show.
+            ("https://hub.example.com:443", "https://hub.example.com/p"),
+            ("HTTPS://hub.example.com:0443", "https://hub.example.com/p"),
+            (
+                "https://zoe:pw@hub.example.com:443/x",
+                "https://zoe:pw@hub.example.com/x/p",
+            ),
+            ("http://hub.example.com:80", "http://hub.example.com/p"),
+            ("https://[::1]:443", "https://[::1]/p"),
+            (
+                "https://hub.example.com:8443",
+                "https://hub.example.com:8443/p",
+            ),
+            // None stated.
+            ("https://hub.example.com", "https://hub.example.com:5679/p"),
+            (
+                "https://zoe:pw@hub.example.com/a:443",
+                "https://zoe:pw@hub.example.com:5679/a:443/p",
+            ),
+            ("https://[::1]", "https://[::1]:5679/p"),
+        ] {
+            assert_eq!(endpoint_base(master, 5679, "/p"), expected, "{master}");
+        }
     }
 }
 
@@ -473,6 +532,20 @@ mod parity_0_14_2 {
             ("mqtt:zoe@example.com", "mqtt:zoe@example.com"),
             ("https:host.example/a@b", "https:host.example/a@b"),
             ("", ""),
+            // A URL reader trims leading control characters, so they hide nothing.
+            (
+                "\u{0}https://zoe:pw@host.example/x",
+                "\u{0}https://host.example/x",
+            ),
+            (
+                "\u{1}\u{1f} wss:zoe:pw@host.example/x",
+                "\u{1}\u{1f} wss:host.example/x",
+            ),
+            // A path on a Windows drive is no URL.
+            (r"C:\Users\zoe@corp", r"C:\Users\zoe@corp"),
+            (r"d:\\zoe@corp\x", r"d:\\zoe@corp\x"),
+            ("C:/zoe@corp/x", "C:/zoe@corp/x"),
+            ("c://zoe:pw@host.example/x", "c://host.example/x"),
         ] {
             assert_eq!(redact_endpoint_credentials(given), expected, "{given}");
             assert_eq!(strip_url_userinfo(given), expected, "{given}");

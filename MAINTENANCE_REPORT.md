@@ -1,3 +1,13 @@
+## 2026-12-25: the automated review comments still open on merged pull requests
+
+Sixteen threads were left open on #101, #108, #109, #111, #112, #113, #114, #116 and #118. Each was checked against `main` (b04f46d); most were fixed by later changes. What was still true is fixed here.
+
+Changed: `src/session.rs` (`HubSession::establish`, `refresh`, `ensure_for_question`, `call_within`, `closing`), `src/client.rs` (`Client::ask_until`, `reach_link`), `src/transport.rs` (`RuntimeTransport::connect_unless_closed`, `link_not_back_since`, `Carrier`, `still_in_time`), `src/protocols.rs` (`states_port`, `userinfo_span`, `url_prefix`), tests beside them, the evidence hashes in `contracts/sdk-parity.json`, CHANGELOG, README, FAQ, QUICK_FACTS, AUDIT.
+
+Verification: seven of the new or changed tests fail with the code of `main` and pass here; the three that use new internals fail with their part of the fix taken out. The question, session, link and redaction tests of the library were run here, `cargo fmt --check` and `cargo clippy --all-targets --all-features -- -D warnings` are clean, and `check-sdk-parity.py --consumer thalovant-rust-sdk` prints verified; the whole suite runs in CI. Local connections only, not tried against a real hub.
+
+Transparency Report: AI model Claude Opus 5.6 (Claude Code). Actions: judged each thread in the code and against the Python reference, implementation, tests and these notes. Oversight: task set by the owner; CI on the PR; no line-by-line human review.
+
 ## 2026-12-25: a send is judged by the session that carried it
 
 Changed: `src/transport.rs` (`Carried`, `carried`, `ConnectionControl::write_begins`, `send_detached`), `src/client.rs` (`Client::publish`), four tests in `src/transport_sent_tests.rs`, the evidence hashes and the description of `publish` in `contracts/sdk-parity.json`, CHANGELOG, AUDIT. Why: the automated review of #119 pointed out that the verdict was taken before the write, so a send whose write waited through a drop and a redial was judged by a session that had not carried it. #119 listed it as open; it is fixed here.

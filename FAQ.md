@@ -165,4 +165,4 @@ The state folder is on a filesystem without hard links (FAT32, exFAT, some netwo
 
 From 0.19.1, yes: `selected_endpoint` and URL values in `hub` and `client` are stripped; `as_value(true)` keeps them.
 
-**Managed hub recovery.** `ask` normally waits 12 seconds. Only a matching recovery notice before any answer grants up to 45 additional seconds once. An explicit `RequestOptions.timeout` or cancellation still limits the call. The client never repeats the command.
+**Managed hub recovery.** `ask` normally waits 12 seconds. Only a matching recovery notice before any answer grants up to 45 additional seconds once. An explicit `RequestOptions.timeout` or cancellation still limits the call: on a `HubSession` too it covers waiting for the session, connecting, sending and collecting. The client never repeats the command.

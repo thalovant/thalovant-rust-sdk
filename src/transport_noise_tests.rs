@@ -4432,3 +4432,257 @@ async fn a_link_is_lost_only_after_one_whole_grace_down() {
     assert!(again.elapsed() >= grace);
     link.disconnect().await.unwrap();
 }
+
+// -- one window, one deadline, one copy ---------------------------------------
+
+/// Another send that goes out while the question waits for its turn says
+/// nothing about the question: it wrote nothing, so it is sent on the next
+/// link.
+#[tokio::test(flavor = "multi_thread")]
+async fn another_send_does_not_count_as_the_question_having_gone_out() {
+    let hub = DroppingHub::start().await;
+    let state = FixtureDir::new();
+    let client = connected_client(hub.identity(), state.0.clone())
+        .await
+        .unwrap();
+    let RuntimeTransport::Wss(wss) = client.transport.clone() else {
+        panic!("a WSS client")
+    };
+    let (entered, resume) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
+    *wss.state.write_pause.lock().unwrap() = Some((entered.clone(), resume.clone()));
+    let writer = wss.state.writer.lock().await;
+    let other = {
+        let client = client.clone();
+        let data = json!({"text": "news ".repeat(40_000)});
+        tokio::spawn(async move {
+            client
+                .emit("a.long.one", data.as_object().unwrap().clone(), Map::new())
+                .await
+        })
+    };
+    sleep(Duration::from_millis(300)).await;
+    let asking = {
+        let client = client.clone();
+        tokio::spawn(async move {
+            client
+                .ask_with_options("turn on the lamp", ask_within(Duration::from_secs(25)))
+                .await
+        })
+    };
+    sleep(Duration::from_millis(300)).await;
+    drop(writer);
+    timeout(Duration::from_secs(10), entered.notified())
+        .await
+        .expect("the other send is being written");
+    // The link is spoilt before the question's turn.
+    wss.state.session_valid.store(false, Ordering::Release);
+    resume.notify_one();
+    assert_eq!(asking.await.unwrap().unwrap().text, "done");
+    assert_eq!(hub.heard(), 1);
+    let _ = other.await;
+    client.close().await.unwrap();
+}
+
+/// A question whose turn to be written comes after its window is not written,
+/// and the link it did not use stays up.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_question_is_not_written_after_its_window() {
+    let hub = DroppingHub::start().await;
+    let state = FixtureDir::new();
+    let client = connected_client(hub.identity(), state.0.clone())
+        .await
+        .unwrap();
+    let RuntimeTransport::Wss(wss) = &client.transport else {
+        panic!("a WSS client")
+    };
+    let writer = wss.state.writer.lock().await;
+    let asking = {
+        let client = client.clone();
+        tokio::spawn(async move {
+            let window =
+                crate::question::QuestionWait::new(Instant::now() + Duration::from_millis(600));
+            client
+                .ask_until(
+                    "turn on the lamp",
+                    ask_within(Duration::from_secs(4)),
+                    crate::RequestContextOptions::default(),
+                    Some(Instant::now() + Duration::from_secs(4)),
+                    Some(window),
+                )
+                .await
+        })
+    };
+    sleep(Duration::from_millis(1200)).await;
+    drop(writer);
+    assert!(asking.await.unwrap().unwrap_err().is_timeout());
+    sleep(Duration::from_millis(300)).await;
+    assert_eq!(hub.heard(), 0);
+    assert!(client.healthcheck().await.connected);
+    client.close().await.unwrap();
+}
+
+/// The session's wait and the client's are one window: a link the session got
+/// back that is gone again does not start another.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_question_has_one_window_for_both_layers() {
+    let mut hub = DroppingHub::start().await;
+    // The link that comes back is another hub's: this one speaks to one
+    // client at a time.
+    let mut other = DroppingHub::start().await;
+    let (state, other_state) = (FixtureDir::new(), FixtureDir::new());
+    let first = connected_client(hub.identity(), state.0.clone())
+        .await
+        .unwrap();
+    let second = connected_client(other.identity(), other_state.0.clone())
+        .await
+        .unwrap();
+    let builds = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let session = crate::HubSession::new(
+        {
+            let (first, second, builds) = (first.clone(), second.clone(), builds.clone());
+            move || {
+                let (first, second) = (first.clone(), second.clone());
+                let build = builds.fetch_add(1, Ordering::SeqCst);
+                async move {
+                    match build {
+                        0 => Ok(first),
+                        // Back after three looks, on a link that is dead too.
+                        1..=3 => Err(ThalovantError::Connection("still away".into())),
+                        _ => Ok(second),
+                    }
+                }
+            }
+        },
+        crate::HubSessionPolicy::default(),
+    )
+    .unwrap()
+    .with_settle_window(Duration::ZERO);
+    session
+        .ask("first", ask_within(Duration::from_secs(25)))
+        .await
+        .unwrap();
+    hub.go_away().await;
+    other.go_away().await;
+    link_noticed_down(&first).await;
+    link_noticed_down(&second).await;
+    let began = Instant::now();
+    assert!(session
+        .ask("second", ask_within(Duration::from_secs(25)))
+        .await
+        .is_err());
+    let took = began.elapsed();
+    assert_eq!(builds.load(Ordering::SeqCst), 5);
+    assert!(
+        took > Duration::from_secs(4) && took < Duration::from_millis(7000),
+        "gave up after {took:?}, want one window of 6 s"
+    );
+    session.close().await.unwrap();
+}
+
+/// Taking down the link after a question failed does not add to its time.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_cleanup_after_a_question_stays_inside_its_time() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("ws://{}", listener.local_addr().unwrap());
+    let heard = Arc::new(Notify::new());
+    let asked = heard.clone();
+    let server = tokio::spawn(handshake_then(listener, move |mut socket, _| async move {
+        while let Some(Ok(message)) = socket.next().await {
+            if message.is_binary() {
+                asked.notify_one();
+            }
+        }
+    }));
+    let dir = FixtureDir::new();
+    let client = connected_client(wss_identity(&endpoint), dir.0.clone())
+        .await
+        .unwrap();
+    let RuntimeTransport::Wss(wss) = client.transport.clone() else {
+        panic!("a WSS client")
+    };
+    let session = crate::HubSession::new(
+        move || {
+            let client = client.clone();
+            async move { Ok(client) }
+        },
+        crate::HubSessionPolicy::default(),
+    )
+    .unwrap();
+    let began = Instant::now();
+    let asking = {
+        let session = session.clone();
+        tokio::spawn(async move {
+            session
+                .ask("hello", ask_within(Duration::from_secs(2)))
+                .await
+        })
+    };
+    timeout(Duration::from_secs(5), heard.notified())
+        .await
+        .expect("the question went out");
+    // Whatever holds the connection's gate, the cleanup has to wait for it.
+    let gate = wss.state.lifecycle.gate.lock().await;
+    let error = asking.await.unwrap().unwrap_err();
+    assert!(error.is_timeout(), "{error:?}");
+    assert!(
+        began.elapsed() < Duration::from_millis(3000),
+        "{:?}",
+        began.elapsed()
+    );
+    assert!(!session.held());
+    drop(gate);
+    session.close().await.unwrap();
+    server.abort();
+}
+
+/// A wait that ends in vain says nothing about a link proven after it began.
+#[test]
+fn an_older_wait_does_not_erase_a_newer_proof() {
+    let transport = RuntimeTransport::Wss(WssTransport::new(wss_identity("ws://127.0.0.1:9")));
+    transport.control().link_is_proven();
+    let older = transport.link_proven();
+    transport.control().link_is_proven();
+    transport.link_not_back_since(older);
+    assert_ne!(transport.link_proven(), 0, "the newer link was proven");
+    transport.link_not_back_since(transport.link_proven());
+    assert_eq!(transport.link_proven(), 0);
+}
+
+/// A question's own attempt gives way to a close: it leaves alone a link
+/// another caller made since, and keeps none it made itself.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_attempt_overtaken_by_a_close_touches_no_newer_link() {
+    let hub = DroppingHub::start().await;
+    let state = FixtureDir::new();
+    let client = connected_client(hub.identity(), state.0.clone())
+        .await
+        .unwrap();
+    let limit = Duration::from_secs(20);
+    let closes = client.transport.closes();
+    client.close().await.unwrap();
+    client.connect_with_timeout(limit).await.unwrap();
+    let overtaken = client.transport.connect_unless_closed(limit, Some(closes));
+    assert!(overtaken.await.unwrap_err().is_connection_error());
+    sleep(Duration::from_millis(200)).await;
+    assert!(client.healthcheck().await.connected, "the newer link");
+
+    // Closed while the attempt's handshake is under way.
+    client.close().await.unwrap();
+    let closes = client.transport.closes();
+    let attempt = {
+        let transport = client.transport.clone();
+        tokio::spawn(async move { transport.connect_unless_closed(limit, Some(closes)).await })
+    };
+    while !client
+        .transport
+        .control()
+        .active_attempt
+        .load(Ordering::Acquire)
+    {
+        tokio::task::yield_now().await;
+    }
+    client.transport.note_close();
+    assert!(attempt.await.unwrap().is_err());
+    let _gate = client.transport.control().lock().await;
+    assert!(!client.healthcheck().await.connected);
+}
