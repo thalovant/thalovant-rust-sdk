@@ -2,7 +2,7 @@
 
 ## 0.19.24 — Unreleased
 
-- **A new network no longer takes the link from under a reply.** `HubSession::run()` replaces the link once a reply that is going out has gone, as it already did for a question and an `emit`. `close()` does not wait for that.
+- **A new network no longer takes the link from under a reply.** `HubSession::run()` lets a reply that is going out get away first, for a quarter of a second at most: on a dead network it would not arrive. A question and an `emit` already kept their link.
 - No signature changed. Same as the Python SDK. Tests: `src/session.rs`.
 
 ## 0.19.23 — Unreleased

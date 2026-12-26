@@ -25,7 +25,8 @@ use tokio::{
 /// A hub that does not know a connection's key -- or does not know it yet --
 /// says so only by closing the socket right after the handshake.
 pub const DEFAULT_SETTLE_WINDOW: Duration = Duration::from_millis(750);
-/// How long a link the computer moved away from may hold up the next dial.
+/// How long a link the computer moved away from, or a reply still going out
+/// over it, may hold up the next dial.
 const LEAVE: Duration = Duration::from_millis(250);
 /// How long [`HubSession::close`] waits for such links to finish closing.
 const LEFT_CLOSE: Duration = Duration::from_secs(5);
@@ -349,7 +350,7 @@ struct Inner {
     /// Links left behind that are still closing.
     leaving: StateMutex<Vec<JoinHandle<()>>>,
     /// Read by a reply while it goes out beside the call that holds `held`;
-    /// written to take the link from under none.
+    /// written, for a moment at most, before its link is let go of.
     replies: tokio::sync::RwLock<()>,
 }
 impl Inner {
@@ -1127,10 +1128,10 @@ impl HubSession {
                     let mut held = self.inner.held.lock().await;
                     if let Some(current) = &held.client {
                         if self.left_behind(&held) {
-                            let _no_reply = tokio::select! {
-                                none = self.inner.replies.write() => none,
-                                () = self.closing() => return Ok(()),
-                            };
+                            // A reply is gone in a moment, or its network is:
+                            // then it must not hold up what comes next.
+                            let _no_reply =
+                                tokio::time::timeout(LEAVE, self.inner.replies.write()).await;
                             self.leave_behind(&mut held).await;
                         } else if !alive(current).await {
                             // A cleanup that fails is retried by the next
@@ -2108,25 +2109,25 @@ mod tests {
         eventually("the link came up", || session.held()).await;
         // As a reply does while it goes out.
         let replying = session.inner.replies.read().await;
+        let waited_for = || session.inner.replies.try_read().is_err();
         go_to(&place, "198.51.100.7");
-        tokio::time::sleep(Duration::from_secs(30)).await;
+        eventually("the reply is waited for", waited_for).await;
+        tokio::time::sleep(LEAVE / 2).await;
         assert_eq!(built.lock().unwrap().len(), 1);
         assert!(session.held());
-
         drop(replying);
         eventually("then the link is replaced", || {
             built.lock().unwrap().len() == 2 && session.held()
         })
         .await;
 
-        // Closing the session does not wait for one.
+        // One that does not get away holds nothing up.
         let _replying = session.inner.replies.read().await;
         go_to(&place, "203.0.113.9");
-        tokio::time::sleep(Duration::from_secs(5)).await;
-        tokio::time::timeout(Duration::from_secs(1), session.close())
-            .await
-            .expect("waited for the reply")
-            .unwrap();
+        eventually("the reply is waited for", waited_for).await;
+        tokio::time::sleep(LEAVE * 2).await;
+        assert_eq!(built.lock().unwrap().len(), 3);
+        session.close().await.unwrap();
         running.await.unwrap().unwrap();
     }
 
