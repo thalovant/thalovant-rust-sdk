@@ -1,12 +1,12 @@
-## 2026-12-26: Python reference `48d83eb3103d` replaces `526244e701c4`
+## 2026-12-26: Python reference `ebc9e9832711`, and a move leaves a reply its link
 
-Changed: `contracts/sdk-parity.json`. The review of thalovant-python-sdk #139 changed its session code before the release, so `526244e701c4` never shipped and its line is replaced. No SDK source changed here: no version, no release.
+Changed: `src/session.rs`, `contracts/sdk-parity.json`, CHANGELOG (0.19.24), AUDIT, QUICK_FACTS. `526244e701c4` never shipped: the reviews of thalovant-python-sdk #139 changed its session code before the release, so its line is replaced.
 
-Read against `src/session.rs`: a handler added while a link settles hears it (`dispatch` asks the registry at each event), and a reply that fails leaves the session's link to the question that holds it (`HubSession::reply`, `try_lock`). The two points that differed are fixed in 0.19.23 (#132).
+Read against `src/session.rs`, change by change. Already so here: a handler added while a link settles hears it, and one taken off hears no more from an old link (`dispatch` asks the registry at each event, `let_go` ends the relay); a reply that fails leaves the link to the question that holds it; an `emit` under way holds the link; a dial that ends the session ends it after a move too. No task to cancel here: the close of an old link ends by itself within `LEFT_CLOSE`, also when it hangs (`an_old_link_that_never_closes_does_not_outlive_the_session`). Changed here: a reply that is going out keeps its link.
 
-Verification: `scripts/check-sdk-parity.py --consumer thalovant-rust-sdk` of the Python branch at 0e2b879.
+Verification: the whole test suite (616 tests), clippy and `cargo fmt --check`. The conformance cases were recorded afresh with `THALOVANT_CONFORMANCE_OUT` from this code and equal `contracts/conformance-results.json`; the digests of `src/session.rs` in `contracts/sdk-parity.json` follow. Each part of it was undone in turn in a copy, and a test failed each time.
 
-Transparency Report: AI model Claude Opus 5.6 (Claude Code). Actions: replaced the digest, read the session code for the five changes, ran the check, wrote these notes. Oversight: task set by the owner; CI; no line-by-line human review.
+Transparency Report: AI model Claude Opus 5.6 (Claude Code). Actions: compared the two sessions, wrote the change, the tests and these notes. Oversight: task set by the owner; CI; no line-by-line human review.
 
 ## 2026-12-26: a session sees a move during a dial, and an old link no longer holds up the new one
 

@@ -348,6 +348,9 @@ struct Inner {
     moves_seen: AtomicUsize,
     /// Links left behind that are still closing.
     leaving: StateMutex<Vec<JoinHandle<()>>>,
+    /// Read by a reply while it goes out beside the call that holds `held`;
+    /// written to take the link from under none.
+    replies: tokio::sync::RwLock<()>,
 }
 impl Inner {
     /// Hand `event` to every handler registered for its type, each on a task
@@ -453,6 +456,7 @@ impl HubSession {
                 moves: StateMutex::new(Moves::new()),
                 moves_seen: AtomicUsize::new(0),
                 leaving: StateMutex::new(Vec::new()),
+                replies: tokio::sync::RwLock::new(()),
             }),
         })
     }
@@ -1001,10 +1005,13 @@ impl HubSession {
     /// Not held up by a question of this session: what the hub asks meanwhile
     /// can be part of the answer.
     pub async fn reply(&self, event: &Event, msg_type: &str, data: Data) -> Result<()> {
+        // Before the link is looked up: it is this one that must stay.
+        let replying = self.inner.replies.read().await;
         let current = self.inner.current.lock().unwrap().clone();
         if let Some(client) = current {
             if !self.inner.closed.load(Ordering::Acquire) && alive_now(&client).await {
                 let result = client.reply(event, msg_type, data).await;
+                drop(replying);
                 if result.as_ref().is_err_and(|error| !hub_answered(error)) {
                     // A question that holds the session looks after its link.
                     if let Ok(mut held) = self.inner.held.try_lock() {
@@ -1018,6 +1025,8 @@ impl HubSession {
                 return result;
             }
         }
+        // Not while waiting for the session: `run` holds it as it waits for this.
+        drop(replying);
         self.call(|client| async move { client.reply(event, msg_type, data).await })
             .await
     }
@@ -1050,7 +1059,7 @@ impl HubSession {
     ///
     /// When the computer has slept or changed network, also during a dial, a
     /// held link is replaced without waiting for its ping to go unanswered, but
-    /// not under a question; and with no link, it dials at once and starts the
+    /// not under a call; and with no link, it dials at once and starts the
     /// ladder afresh. A
     /// hub refusing the credentials is retried the same way until the
     /// refusals have lasted the refusal grace ([`DEFAULT_REFUSAL_GRACE`]): a
@@ -1118,6 +1127,10 @@ impl HubSession {
                     let mut held = self.inner.held.lock().await;
                     if let Some(current) = &held.client {
                         if self.left_behind(&held) {
+                            let _no_reply = tokio::select! {
+                                none = self.inner.replies.write() => none,
+                                () = self.closing() => return Ok(()),
+                            };
                             self.leave_behind(&mut held).await;
                         } else if !alive(current).await {
                             // A cleanup that fails is retried by the next
@@ -2081,6 +2094,83 @@ mod tests {
         })
         .await;
         session.close().await.unwrap();
+        running.await.unwrap().unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_move_does_not_take_the_link_from_under_a_reply() {
+        let (session, built) = building(vec![None]);
+        let (moves, place) = moving();
+        let running = tokio::spawn({
+            let session = session.clone();
+            async move { session.run_watching(moves).await }
+        });
+        eventually("the link came up", || session.held()).await;
+        // As a reply does while it goes out.
+        let replying = session.inner.replies.read().await;
+        go_to(&place, "198.51.100.7");
+        tokio::time::sleep(Duration::from_secs(30)).await;
+        assert_eq!(built.lock().unwrap().len(), 1);
+        assert!(session.held());
+
+        drop(replying);
+        eventually("then the link is replaced", || {
+            built.lock().unwrap().len() == 2 && session.held()
+        })
+        .await;
+
+        // Closing the session does not wait for one.
+        let _replying = session.inner.replies.read().await;
+        go_to(&place, "203.0.113.9");
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        tokio::time::timeout(Duration::from_secs(1), session.close())
+            .await
+            .expect("waited for the reply")
+            .unwrap();
+        running.await.unwrap().unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_reply_keeps_its_link_while_it_goes_out() {
+        let (session, _built) = building(vec![None]);
+        let session = session.with_settle_window(Duration::ZERO);
+        session.connect().await.unwrap();
+        let taking = session.inner.replies.write().await;
+        let replying = tokio::spawn({
+            let session = session.clone();
+            async move { session.reply(&event("ask", 1), "answer", Data::new()).await }
+        });
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert!(!replying.is_finished(), "went out over a link being taken");
+        drop(taking);
+        // How it ends is not the point: this client has no hub.
+        let _ = replying.await.unwrap();
+        session.close().await.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_old_link_that_never_closes_does_not_outlive_the_session() {
+        let (session, built) = building(vec![None]);
+        let session = session.with_settle_window(Duration::ZERO);
+        let (moves, place) = moving();
+        let running = tokio::spawn({
+            let session = session.clone();
+            async move { session.run_watching(moves).await }
+        });
+        eventually("the link came up", || session.held()).await;
+        let first = built.lock().unwrap()[0].clone();
+        let _stuck = first.transport.hold_open_for_test().await;
+        go_to(&place, "198.51.100.7");
+        eventually("a new link came up", || {
+            built.lock().unwrap().len() == 2 && session.held()
+        })
+        .await;
+        let old = session.inner.leaving.lock().unwrap()[0].abort_handle();
+        let asked = tokio::time::Instant::now();
+        session.close().await.unwrap();
+        assert!(asked.elapsed() < LEFT_CLOSE + Duration::from_secs(1));
+        tokio::task::yield_now().await;
+        assert!(old.is_finished(), "a task outlived the session");
         running.await.unwrap().unwrap();
     }
 
