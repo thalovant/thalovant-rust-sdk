@@ -1,3 +1,13 @@
+## 2026-12-26: Python reference `48d83eb3103d` replaces `526244e701c4`
+
+Changed: `contracts/sdk-parity.json`, `AUDIT.md`. The review of thalovant-python-sdk #139 changed its session code before the release, so `526244e701c4` never shipped and its line is replaced. No SDK source changed here: no version, no release.
+
+Read against `src/session.rs`: a handler added while a link settles hears it (`dispatch` asks the registry at each event), and a reply that fails leaves the session's link to the question that holds it (`HubSession::reply`, `try_lock`). Two points differ from Python and are recorded in AUDIT.md.
+
+Verification: `scripts/check-sdk-parity.py --consumer thalovant-rust-sdk` of the Python branch at 0e2b879.
+
+Transparency Report: AI model Claude Opus 5.6 (Claude Code). Actions: replaced the digest, read the session code for the five changes, ran the check, wrote these notes. Oversight: task set by the owner; CI; no line-by-line human review.
+
 ## 2026-12-26: the Python reference follows a sleep and a new network too
 
 Changed: `contracts/sdk-parity.json` (Python reference `526244e701c4`), SUGGESTIONS item 8, and the warning of `.github/workflows/publish.yml` when trusted publishing gives no token: it said "not registered" whatever the cause (review comment on #128). No SDK source: the rule was taken from this SDK (`src/moves.rs`, 0.19.22) and is now written down in thalovant-python-sdk `docs/follow-the-computer-porting.md`.

@@ -12,6 +12,7 @@ Still open:
 
 - A sleep during a question is told by the question's own failure or the ping, not by the clock.
 - A new network that gives the same address (two home routers handing out the same one) is not noticed; the ping is.
+- Read on 2026-12-26 against thalovant-python-sdk #139: a sleep while the session is connecting, or a move seen while a question brought up another link, is told by the ping here (`run_watching`, `src/session.rs`); Python looks on during the dial. The wait for an old link to close is bounded at 2 seconds (`RuntimeTransport::disconnect`, `src/transport.rs`), in Python at 250 ms.
 - The other SDKs have no such check (`SUGGESTIONS.md`).
 ## 2026-12-25: fixed, `sign_ins_run_their_vectors` failed at times on macOS
 
