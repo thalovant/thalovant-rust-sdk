@@ -2,7 +2,7 @@
 
 Changed: `src/session.rs`, `src/moves.rs`, a test helper in `src/transport.rs`, CHANGELOG (0.19.23), AUDIT, QUICK_FACTS, README. Why: the two points in which this SDK differed from thalovant-python-sdk #139 (`docs/follow-the-computer-porting.md`). No signature changed.
 
-Verification: the whole test suite, clippy and `cargo fmt --check`. Each part of the change was undone in turn in a copy, and a test failed each time, but for one: `keep_up` asks again under the lock whether the link is still the one left behind, for a question that replaces it at that very moment, and no test provokes that. Not verified on a computer that really sleeps: the tests move the clock and the address.
+Verification: the whole test suite (613 tests; in the recording run one documentation example failed to link because /tmp was full, and passed when run again), clippy and `cargo fmt --check`. The conformance cases were recorded afresh with `THALOVANT_CONFORMANCE_OUT` from this code and equal `contracts/conformance-results.json`; the digests of the three changed files in `contracts/sdk-parity.json` follow. Each part of the change was undone in turn in a copy, and a test failed each time, but for one: `keep_up` asks again under the lock whether the link is still the one left behind, for a question that replaces it at that very moment, and no test provokes that. Not verified on a computer that really sleeps: the tests move the clock and the address.
 
 Transparency Report: AI model Claude Opus 5.6 (Claude Code). Actions: wrote the change, the tests and these notes. Oversight: task set by the owner; CI on the pull request; no line-by-line human review.
 
