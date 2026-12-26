@@ -84,6 +84,21 @@ jobs:
             *) echo "Unexpected crates.io status: $STATUS"; exit 1 ;;
           esac
 
+      # Cargo.lock is not committed, so a new build resolves the dependencies of
+      # the day. When this run finishes a release that is already on crates.io,
+      # the lock file of the published crate is used: the rebuilt crate is then
+      # the same, byte for byte, unless the source differs.
+      - name: Use the published crate's dependency versions
+        if: steps.registry.outputs.exists == 'true'
+        env:
+          PACKAGE_VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          curl -fsSL --retry 3 -A 'thalovant-release-verifier' \
+            "https://crates.io/api/v1/crates/thalovant/$PACKAGE_VERSION/download" \
+            -o "$RUNNER_TEMP/thalovant-published.crate"
+          tar -xzOf "$RUNNER_TEMP/thalovant-published.crate" "thalovant-$PACKAGE_VERSION/Cargo.lock" > Cargo.lock
+          test -s Cargo.lock
+
       - name: Check formatting
         run: cargo fmt --check
 
