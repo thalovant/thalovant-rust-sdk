@@ -687,6 +687,12 @@ impl RuntimeTransport {
         self.control().link_proven.store(0, Ordering::Release);
     }
 
+    /// While the guard lives, this link does not finish closing.
+    #[cfg(test)]
+    pub(crate) async fn hold_open_for_test(&self) -> impl Drop + '_ {
+        self.control().lock().await
+    }
+
     fn control(&self) -> &ConnectionControl {
         match self {
             Self::Http(transport) => &transport.state.lifecycle,

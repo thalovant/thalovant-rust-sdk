@@ -632,7 +632,7 @@ MIT. See [LICENSE](LICENSE).
 
 On WSS, a hub that has said nothing for 20 seconds is pinged, and the connection is dropped when nothing comes back within 10 seconds. `HubSession::run()` then connects again. A question waiting on that connection fails with a connection error soon after, instead of at the end of its timeout, and is never sent again.
 
-`HubSession::run()` does not wait for that when the computer has slept or changed network: it replaces the link within about 2 seconds, or once the question under way is over. It looks at the addresses the computer goes out from and at its clock; nothing is sent.
+`HubSession::run()` does not wait for that when the computer has slept or changed network: it replaces the link within about 2 seconds, or once the question under way is over. It looks at the addresses the computer goes out from and at its clock, also while it is connecting; nothing is sent.
 
 ## A hub that asks during a question
 

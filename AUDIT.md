@@ -4,15 +4,17 @@
 
 Every published version came from the stored `CARGO_REGISTRY_TOKEN`; crates.io lists no trusted publisher for them. `.github/workflows/publish.yml` now tries trusted publishing first and says in the run which credential published. Left for the crate's owner on crates.io: register this repository, the workflow `publish.yml` and the environment `crates` as a trusted publisher; after one release that reports the short-lived token, delete the stored one.
 
+## 2026-12-26: fixed, a move during a dial was missed, and an old link held up the new one
+
+Found by reading `src/session.rs` against thalovant-python-sdk #139. `HubSession::run` looked for a sleep or a new network only while it waited. A sleep while it was connecting, or a move after a question had brought up another link, was told by the unanswered ping, about 30 s later. The close of the old link also came before the new dial, for up to 2 s (`RuntimeTransport::disconnect`, `src/transport.rs`). It now looks every 2 s beside everything else, each link knows how many moves had been seen when its dial began (`Held::dialled_at`), and an old link holds up the next dial for 250 ms at most (`leave_behind`); `close()` waits for the rest. Tests: `a_sleep_during_a_dial_replaces_the_link_it_brought_up`, `a_long_dial_is_not_a_sleep`, `a_dial_that_fails_after_a_move_is_tried_again_at_once`, `a_move_just_before_a_dial_does_not_leave_its_link_behind`, `a_link_another_call_brought_up_is_replaced_for_a_later_move_only`, `an_old_link_that_does_not_close_holds_up_the_new_one_for_a_moment_only`.
+
 ## 2026-12-25: fixed, a reply waited for the question it was part of, and a move was noticed late
 
 `HubSession::reply` (`src/session.rs`) took the session's lock, which a question holds until its answer, so a hub that asked something for that answer (`answer_home_requests` in `src/home.rs` among them) heard back only once the question had ended. It now goes over the link held at that moment. `HubSession::run` had no sign of a sleep or a new network but the unanswered ping, 30 s later; `src/moves.rs` looks for both. Tests: `a_reply_does_not_wait_for_the_question_that_holds_the_session`, `run_replaces_a_link_the_computer_moved_away_from`, `run_replaces_a_link_the_computer_slept_on`, `a_move_does_not_take_the_link_from_under_a_question`, `a_new_network_is_tried_at_once_and_from_the_first_step`.
 
 Still open:
 
-- A sleep during a question is told by the question's own failure or the ping, not by the clock.
 - A new network that gives the same address (two home routers handing out the same one) is not noticed; the ping is.
-- Read on 2026-12-26 against thalovant-python-sdk #139: a sleep while the session is connecting, or a move seen while a question brought up another link, is told by the ping here (`run_watching`, `src/session.rs`); Python looks on during the dial. The wait for an old link to close is bounded at 2 seconds (`RuntimeTransport::disconnect`, `src/transport.rs`), in Python at 250 ms.
 - The other SDKs have no such check (`SUGGESTIONS.md`).
 ## 2026-12-25: fixed, `sign_ins_run_their_vectors` failed at times on macOS
 

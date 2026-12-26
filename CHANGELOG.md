@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.19.23 — Unreleased
+
+- **`HubSession::run()` notices a sleep or a new network while it is connecting too.** The link it then brought up was already dead, and only the unanswered ping said so, about 30 seconds later. The same went for a move after a question had brought up another link. It now looks every 2 seconds whatever else it does. A connection attempt that fails after a move is tried again at once.
+- **An old link that does not finish closing holds up the new one for a quarter of a second at most.** It was up to 2 seconds. The old link finishes closing in the background, and `close()` waits for it, for 5 seconds at most.
+- No signature changed. Same as the Python SDK. Tests: `src/session.rs`, `src/moves.rs`.
+
 ## 0.19.22 — Unreleased
 
 Read first: `HubSession::run()` now looks every 2 seconds at the addresses the computer goes out from. Nothing is sent. Another address, a renewed temporary IPv6 one included, replaces the link once.
