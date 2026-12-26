@@ -6,8 +6,8 @@ use std::net::{IpAddr, UdpSocket};
 use std::time::{Duration, SystemTime};
 
 /// How often to look.
-const LOOK: Duration = Duration::from_secs(2);
-/// A look that took this long by the clock on the wall was a sleep.
+pub(crate) const LOOK: Duration = Duration::from_secs(2);
+/// This long between two looks, by the clock on the wall, was a sleep.
 const SLEPT: Duration = Duration::from_secs(20);
 
 /// The addresses this computer goes out from, for IPv4 and IPv6.
@@ -15,8 +15,8 @@ pub(crate) type Addresses = (Option<IpAddr>, Option<IpAddr>);
 
 pub(crate) struct Moves {
     here: Addresses,
-    /// When the look under way began.
-    since: Option<SystemTime>,
+    /// When it last looked, by the clock on the wall.
+    looked_at: SystemTime,
     look: Box<dyn Fn() -> Addresses + Send + Sync>,
     clock: Box<dyn Fn() -> SystemTime + Send + Sync>,
 }
@@ -32,47 +32,25 @@ impl Moves {
     ) -> Self {
         Self {
             here: look(),
-            since: None,
+            looked_at: clock(),
             look: Box::new(look),
             clock: Box::new(clock),
         }
     }
 
-    /// From here on, a move is one away from the network of this moment.
-    pub(crate) fn settle(&mut self) {
-        self.here = (self.look)();
-        self.since = None;
-    }
-
-    /// Returns once the computer has moved. Another network is told by the next
-    /// call when this one is cancelled; a sleep by [`Moves::slept_meanwhile`],
-    /// to ask right then.
-    pub(crate) async fn moved(&mut self) {
-        loop {
-            let now = (self.look)();
-            if now != self.here {
-                self.here = now;
-                return;
-            }
-            self.since = Some((self.clock)());
-            tokio::time::sleep(LOOK).await;
-            if self.slept_meanwhile() {
-                self.settle();
-                return;
-            }
-        }
-    }
-
-    /// Whether the computer slept during the look a cancelled
-    /// [`Moves::moved`] left behind. After a sleep every timer is due at once,
-    /// so another one can end the wait first.
-    pub(crate) fn slept_meanwhile(&mut self) -> bool {
+    /// Look now: whether the computer has moved since the last look. A move is
+    /// told once.
+    pub(crate) fn moved(&mut self) -> bool {
+        let here = (self.look)();
         // By the clock on the wall: the other one may stop during a sleep.
-        self.since.take().is_some_and(|since| {
-            (self.clock)()
-                .duration_since(since)
-                .is_ok_and(|away| away > SLEPT)
-        })
+        let now = (self.clock)();
+        let slept = now
+            .duration_since(self.looked_at)
+            .is_ok_and(|away| away > SLEPT);
+        let moved = slept || here != self.here;
+        self.here = here;
+        self.looked_at = now;
+        moved
     }
 }
 
@@ -95,35 +73,30 @@ mod tests {
     use super::*;
     use std::sync::{Arc, Mutex};
 
-    #[tokio::test(start_paused = true)]
-    async fn another_address_is_a_move_and_is_told_once() {
+    #[test]
+    fn another_address_is_a_move_and_is_told_once() {
         let place = Arc::new(Mutex::new((None, None)));
         let seen = place.clone();
         let mut moves = Moves::looking(move || *seen.lock().unwrap(), SystemTime::now);
-        let minute = Duration::from_secs(60);
-        assert!(tokio::time::timeout(minute, moves.moved()).await.is_err());
-
-        // Between two calls, too: `run` does not listen while it dials.
+        assert!(!moves.moved());
         *place.lock().unwrap() = (Some("198.51.100.7".parse().unwrap()), None);
-        assert!(tokio::time::timeout(LOOK, moves.moved()).await.is_ok());
-        assert!(tokio::time::timeout(minute, moves.moved()).await.is_err());
-
-        *place.lock().unwrap() = (None, None);
-        moves.settle();
-        assert!(tokio::time::timeout(minute, moves.moved()).await.is_err());
+        assert!(moves.moved());
+        assert!(!moves.moved());
     }
 
-    #[tokio::test(start_paused = true)]
-    async fn a_sleep_is_a_move_even_on_the_same_network() {
-        let wall = Arc::new(Mutex::new(SystemTime::UNIX_EPOCH));
+    #[test]
+    fn a_sleep_is_a_move_even_on_the_same_network() {
+        let wall = Arc::new(Mutex::new(SystemTime::UNIX_EPOCH + SLEPT));
         let clock = wall.clone();
         let mut moves = Moves::looking(|| (None, None), move || *clock.lock().unwrap());
-        let moved = tokio::spawn(async move { moves.moved().await });
-        tokio::time::sleep(Duration::from_secs(5)).await;
-        assert!(!moved.is_finished());
-        // An hour by the clock on the wall, two seconds by the other one.
-        *wall.lock().unwrap() += Duration::from_secs(3600);
-        tokio::time::timeout(LOOK, moved).await.unwrap().unwrap();
+        *wall.lock().unwrap() += SLEPT;
+        assert!(!moves.moved());
+        *wall.lock().unwrap() += SLEPT + Duration::from_secs(1);
+        assert!(moves.moved());
+        assert!(!moves.moved());
+        // A clock set back is no sleep.
+        *wall.lock().unwrap() -= SLEPT * 2;
+        assert!(!moves.moved());
     }
 
     #[test]
