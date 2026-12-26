@@ -1,3 +1,13 @@
+## 2026-12-26: a release already on crates.io can be finished on a later day
+
+Changed: `.github/workflows/publish.yml` (job `publish`, new step `Use the published crate's dependency versions`, only when the version is already on crates.io).
+
+Why: a run started by hand for v0.19.22, to rehearse the changed workflow, failed in `Verify crates.io artifact matches the attested crate`. `Cargo.lock` is not committed but is part of the packaged crate, and `proc-macro2` 1.0.109 had been released since. The compiler was the same (1.101.0). A release that publishes and verifies in one run was never affected; one interrupted after the upload could not be finished once a dependency had moved.
+
+Verification: the tag packaged with the published crate's `Cargo.lock` gives the published SHA-256 (`cc0f9896befe`); with one source line changed it differs, so the comparison still proves the source. `actionlint` is clean. No file under `src/` changed: no version, no release.
+
+Transparency Report: AI model Claude Opus 5.6 (Claude Code). Actions: ran the rehearsal, found the cause, wrote the step and this note. Oversight: task set by the owner; CI on the pull request; no line-by-line human review.
+
 ## 2026-12-26: a release tries trusted publishing before the stored token
 
 Changed: `.github/workflows/publish.yml`, AUDIT, QUICK_FACTS. No SDK source, no test, no version. Why: every version on crates.io was published with the long-lived `CARGO_REGISTRY_TOKEN` (crates.io lists no trusted publisher for 0.19.19 to 0.19.22), because the workflow asked for a short-lived token only when the stored one was absent. It now asks first, on every release: if crates.io answers, that token publishes and the stored one is not read; if it refuses (the crate is not registered for trusted publishing), the step is allowed to fail and the stored token publishes as before. A notice or a warning in the run says which of the two happened.
