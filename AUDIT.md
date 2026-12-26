@@ -1,5 +1,9 @@
 # Audit
 
+## 2026-12-26: open, releases still depend on a long-lived crates.io token
+
+Every published version came from the stored `CARGO_REGISTRY_TOKEN`; crates.io lists no trusted publisher for them. `.github/workflows/publish.yml` now tries trusted publishing first and says in the run which credential published. Left for the crate's owner on crates.io: register this repository, the workflow `publish.yml` and the environment `crates` as a trusted publisher; after one release that reports the short-lived token, delete the stored one.
+
 ## 2026-12-25: fixed, a reply waited for the question it was part of, and a move was noticed late
 
 `HubSession::reply` (`src/session.rs`) took the session's lock, which a question holds until its answer, so a hub that asked something for that answer (`answer_home_requests` in `src/home.rs` among them) heard back only once the question had ended. It now goes over the link held at that moment. `HubSession::run` had no sign of a sleep or a new network but the unanswered ping, 30 s later; `src/moves.rs` looks for both. Tests: `a_reply_does_not_wait_for_the_question_that_holds_the_session`, `run_replaces_a_link_the_computer_moved_away_from`, `run_replaces_a_link_the_computer_slept_on`, `a_move_does_not_take_the_link_from_under_a_question`, `a_new_network_is_tried_at_once_and_from_the_first_step`.

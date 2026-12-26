@@ -1,3 +1,11 @@
+## 2026-12-26: a release tries trusted publishing before the stored token
+
+Changed: `.github/workflows/publish.yml`, AUDIT, QUICK_FACTS. No SDK source, no test, no version. Why: every version on crates.io was published with the long-lived `CARGO_REGISTRY_TOKEN` (crates.io lists no trusted publisher for 0.19.19 to 0.19.22), because the workflow asked for a short-lived token only when the stored one was absent. It now asks first, on every release: if crates.io answers, that token publishes and the stored one is not read; if it refuses (the crate is not registered for trusted publishing), the step is allowed to fail and the stored token publishes as before. A notice or a warning in the run says which of the two happened.
+
+Verification: `actionlint`; the sign-in action read at its pinned commit (a refused sign-in leaves nothing to revoke: "No token to revoke"). Not verified: a release with this workflow; the next one shows which credential published.
+
+Transparency Report: AI model Claude Fable 5.2 (Claude Code). Actions: the workflow change and these notes. Oversight: task set by the owner (safe secrets); CI on the PR; no line-by-line human review.
+
 ## 2026-12-25: the sign-in port check no longer fails at times on macOS
 
 Changed: `refused` in `tests/browser_login.rs`, its digest in `contracts/sdk-parity.json`, `.github/workflows/ci.yml` (macOS tests built at `opt-level = 2` like the other systems), AUDIT. No SDK source. Why: `sign_ins_run_their_vectors` failed in about one macOS run in ten, with `closed` false where the vector expects true. The check took one successful connect as "the port is open"; macOS at times opens a connection to a port that has just closed and resets it at once. The check now takes only a refused connection as refused, and tells a listener by its answer (AUDIT.md has the measurements).
