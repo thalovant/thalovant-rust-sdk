@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.19.24 — Unreleased
+
+- **A new network no longer takes the link from under a reply.** `HubSession::run()` lets a reply that is going out get away first, for a quarter of a second at most: on a dead network it would not arrive. A question and an `emit` already kept their link.
+- No signature changed. Same as the Python SDK. Tests: `src/session.rs`.
+
 ## 0.19.23 — Unreleased
 
 - **`HubSession::run()` notices a sleep or a new network while it is connecting too.** The link it then brought up was already dead, and only the unanswered ping said so, about 30 seconds later. The same went for a move after a question had brought up another link. It now looks every 2 seconds whatever else it does. A connection attempt that fails after a move is tried again at once.
