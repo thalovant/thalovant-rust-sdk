@@ -86,8 +86,8 @@
 - **Proposed solution:** add `Client::confirm() -> Result<TransportHealth>` (connect if needed, wait for the hub's verdict, return the refusal as `Err`), and keep `healthcheck()` as the snapshot it is. Additive; no existing call changes.
 - **Impact:** small. Diagnostic tools get a typed refusal and the key folders (`client_key_folders()`) without parsing a message.
 
-## 8. Notice a sleep or a new network in every SDK
+## 8. Take the phone's own word for a new network
 
-- **Problem:** since 0.19.22 `HubSession::run` replaces its link when the computer slept or changed network (`src/moves.rs`). The other SDKs wait for their ping to go unanswered, about 30 seconds, during which nothing the hub says arrives.
-- **Proposed solution:** port `Moves` to the Python reference first (its `HubSession.run` has the same shape), then to the others. On phones, take the system's own notice (`NWPathMonitor`, `ConnectivityManager`) instead of looking every 2 seconds.
-- **Impact:** apps on laptops and phones hear alarms and answers again within seconds of waking up. A shared vector file could hold the rules: once per move, not under a question, waits start afresh.
+- **Problem:** every SDK looks every 2 seconds at the addresses the computer goes out from while its session is kept up (`src/moves.rs`). On a phone that wakes the processor for nothing.
+- **Proposed solution:** let an app tell the session that it moved, so that phones can pass on the system's own notice (`NWPathMonitor`, `ConnectivityManager`), and stop looking then.
+- **Impact:** a little battery on phones; nothing changes on computers.

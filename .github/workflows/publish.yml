@@ -184,9 +184,9 @@ jobs:
           TRUSTED: ${{ steps.crates-auth.outputs.token != '' }}
         run: |
           if [ "$TRUSTED" = true ]; then
-            echo "::notice::crates.io trusted publishing is registered: publishing with a short-lived token. CARGO_REGISTRY_TOKEN is not used."
+            echo "::notice::crates.io trusted publishing worked: publishing with a short-lived token. CARGO_REGISTRY_TOKEN is not used."
           else
-            echo "::warning::crates.io trusted publishing is not registered for this workflow: publishing with the stored CARGO_REGISTRY_TOKEN."
+            echo "::warning::crates.io trusted publishing gave no token: publishing with the stored CARGO_REGISTRY_TOKEN. The step before this one says why; until the crate is registered for this workflow on crates.io, that is the reason."
           fi
 
       - name: Publish to crates.io dry run
