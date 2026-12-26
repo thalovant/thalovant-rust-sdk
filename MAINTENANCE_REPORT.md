@@ -1,3 +1,11 @@
+## 2026-12-26: the Python reference follows a sleep and a new network too
+
+Changed: `contracts/sdk-parity.json` (Python reference `526244e701c4`), SUGGESTIONS item 8, and the warning of `.github/workflows/publish.yml` when trusted publishing gives no token: it said "not registered" whatever the cause (review comment on #128). No SDK source: the rule was taken from this SDK (`src/moves.rs`, 0.19.22) and is now written down in thalovant-python-sdk `docs/follow-the-computer-porting.md`.
+
+Verification: the rules of that document read against `src/moves.rs` and `src/session.rs`; the parity check against the Python branch.
+
+Transparency Report: AI model Claude Opus 5.6 (Claude Code). Actions: compared the rule with this repository, the record and this entry. Oversight: task set by the owner; CI; no line-by-line human review.
+
 ## 2026-12-26: a release already on crates.io can be finished on a later day
 
 Changed: `.github/workflows/publish.yml` (job `publish`, new step `Use the published crate's dependency versions`, only when the version is already on crates.io).
