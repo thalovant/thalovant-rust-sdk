@@ -1,3 +1,11 @@
+## 2026-12-26: the stored crates.io token is gone
+
+Changed: AUDIT and QUICK_FACTS. Both copies of the secret `CARGO_REGISTRY_TOKEN`, in the repository and in the `crates` environment, were deleted. No workflow and no SDK source changed: `publish.yml` already asks for the short-lived token first.
+
+Verification: crates.io names the publish run of this repository for 0.19.23, and trusted publishing for 0.19.24; no other workflow here reads the secret. Not verified: a release without the token stored; the next one shows it.
+
+Transparency Report: AI model Claude Opus 5.6 (Claude Code). Actions: checked the last releases and the workflow, deleted the secret, wrote these notes. Oversight: the owner approved the deletion; no line-by-line human review.
+
 ## 2026-12-26: Python reference `ebc9e9832711`, and a move leaves a reply its link
 
 Changed: `src/session.rs`, `contracts/sdk-parity.json`, CHANGELOG (0.19.24), AUDIT, QUICK_FACTS. `526244e701c4` never shipped: the reviews of thalovant-python-sdk #139 changed its session code before the release, so its line is replaced.

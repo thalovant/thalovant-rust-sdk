@@ -1,8 +1,8 @@
 # Audit
 
-## 2026-12-26: open, releases still depend on a long-lived crates.io token
+## 2026-12-26: fixed, releases no longer depend on a stored crates.io token
 
-Every published version came from the stored `CARGO_REGISTRY_TOKEN`; crates.io lists no trusted publisher for them. `.github/workflows/publish.yml` now tries trusted publishing first and says in the run which credential published. Left for the crate's owner on crates.io: register this repository, the workflow `publish.yml` and the environment `crates` as a trusted publisher; after one release that reports the short-lived token, delete the stored one.
+Up to 0.19.22 every version was published with the long-lived `CARGO_REGISTRY_TOKEN`. 0.19.23 and 0.19.24 were published with trusted publishing, as crates.io records for both. The stored token was then deleted, from the repository and from the `crates` environment. If crates.io gives no short-lived token, the release now fails (`.github/workflows/publish.yml`): correct the publisher on crates.io and run the job again.
 
 ## 2026-12-26: fixed, a move during a dial was missed, and an old link held up the new one
 

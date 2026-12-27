@@ -3,7 +3,7 @@
 | Fact | Value |
 | :-- | :-- |
 | Crate | `thalovant` on crates.io |
-| Publishing credential | `publish.yml` asks crates.io for a short-lived token first (trusted publishing); until the crate is registered for it, the stored `CARGO_REGISTRY_TOKEN` publishes. The run says which |
+| Publishing credential | A short-lived token crates.io gives `publish.yml` (trusted publishing), since 0.19.23; no token is stored |
 | Version | 0.19.6 (`Cargo.toml`; the user agent reads it through `CARGO_PKG_VERSION`) |
 | Rust | 1.88 or newer (`rust-version`), edition 2021 |
 | Licence | MIT |
