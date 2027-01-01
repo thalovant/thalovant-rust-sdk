@@ -1,3 +1,15 @@
+## 2027-01-01: trusted publishing is the only way to publish
+
+Why: the publish workflow still had a path that publishes with a stored token (security review of 2027-01-01, finding 9). The secret does not exist since 2026-12-26; the fallback only waited for someone to add one. The day someone stores a token again "to unblock a release", every build script in the job could read it.
+
+Changed: `.github/workflows/publish.yml`: `CARGO_REGISTRY_TOKEN` is no longer read (it was put in the environment of every step of the job, the tests and `cargo install` included), the authentication step may no longer fail, and the step that said which credential was used is gone.
+
+Not changed: the trusted publisher on the registry (same workflow file and environment), the approval before the publish job.
+
+Verification: the workflow parses (checked on a cluster pod). Not run: Actions is off in this repository since 2026-12-31; the first release is the real test.
+
+Transparency Report: AI model Claude Fable 5.2 (Claude Code). Actions: removed the token path, wrote this entry. Oversight: pull request review.
+
 ## 2027-01-01: the version commit is pushed by an app; main takes pull requests only
 
 Why: since 2027-01-01 every default branch of the organisation refuses a direct push (rule "pull request required", after the intruder's pushes of 2026-12-31). Auto Release pushed its version commit to `main` with the workflow token, so every release would have stopped at that push.
