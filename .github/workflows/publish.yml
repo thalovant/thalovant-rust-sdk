@@ -38,7 +38,6 @@ jobs:
       name: crates
       url: https://crates.io/crates/thalovant
     env:
-      CRATES_IO_TOKEN_SECRET: ${{ secrets.CARGO_REGISTRY_TOKEN }}
       RELEASE_TAG: ${{ github.event_name == 'release' && github.event.release.tag_name || inputs.release_tag || '' }}
     permissions:
       contents: write
@@ -167,39 +166,25 @@ jobs:
         if: steps.registry.outputs.exists == 'true'
         run: echo "thalovant ${{ steps.version.outputs.version }} is already published on crates.io."
 
-      # Trusted publishing is tried first on every release: crates.io trades this
-      # workflow's identity for a token that lives minutes. Until the crate is
-      # registered for it on crates.io the step fails, which is allowed, and the
-      # stored token below is used as before. Once it succeeds here, the stored
-      # token is no longer read and can be deleted.
+      # Trusted publishing only: crates.io trades this workflow's identity for
+      # a token that lives minutes. No token is stored and none is read; a
+      # failure here stops the release.
       - name: Authenticate with crates.io trusted publishing
         if: steps.registry.outputs.exists == 'false'
         id: crates-auth
-        continue-on-error: ${{ env.CRATES_IO_TOKEN_SECRET != '' }}
         uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1
-
-      - name: Say which credential publishes
-        if: steps.registry.outputs.exists == 'false'
-        env:
-          TRUSTED: ${{ steps.crates-auth.outputs.token != '' }}
-        run: |
-          if [ "$TRUSTED" = true ]; then
-            echo "::notice::crates.io trusted publishing worked: publishing with a short-lived token. CARGO_REGISTRY_TOKEN is not used."
-          else
-            echo "::warning::crates.io trusted publishing gave no token: publishing with the stored CARGO_REGISTRY_TOKEN. The step before this one says why; until the crate is registered for this workflow on crates.io, that is the reason."
-          fi
 
       - name: Publish to crates.io dry run
         if: steps.registry.outputs.exists == 'false'
         run: cargo publish --dry-run --locked
         env:
-          CARGO_REGISTRY_TOKEN: ${{ steps.crates-auth.outputs.token || env.CRATES_IO_TOKEN_SECRET }}
+          CARGO_REGISTRY_TOKEN: ${{ steps.crates-auth.outputs.token }}
 
       - name: Publish to crates.io
         if: steps.registry.outputs.exists == 'false'
         run: cargo publish --locked
         env:
-          CARGO_REGISTRY_TOKEN: ${{ steps.crates-auth.outputs.token || env.CRATES_IO_TOKEN_SECRET }}
+          CARGO_REGISTRY_TOKEN: ${{ steps.crates-auth.outputs.token }}
 
       - name: Verify crates.io artifact matches the attested crate
         env:
