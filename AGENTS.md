@@ -4,6 +4,7 @@ This repository owns the published Rust client and agent SDK crate for supported
 
 Rules:
 
+- `Cargo.lock` is committed. Change it together with the dependencies in `Cargo.toml`, with `CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS=fallback` set, so that every version builds on Rust 1.88. CI fails when it is out of date.
 - Preserve semantic-version compatibility with the documented Rust and Thalovant API support window.
 - Update public types, implementation, examples, tests, changelog, version, and public documentation together for observable contract changes.
 - Consume additive server behavior only after compatible server support exists.

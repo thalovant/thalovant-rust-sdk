@@ -4,9 +4,10 @@
 | :-- | :-- |
 | Crate | `thalovant` on crates.io |
 | Publishing credential | A short-lived token crates.io gives `publish.yml` (trusted publishing), since 0.19.23; no token is stored |
-| Version | 0.19.6 (`Cargo.toml`; the user agent reads it through `CARGO_PKG_VERSION`) |
+| Version | 0.19.25 (`Cargo.toml`; the user agent reads it through `CARGO_PKG_VERSION`) |
 | Rust | 1.88 or newer (`rust-version`), edition 2021 |
 | Licence | MIT |
+| `Cargo.lock` | committed; CI and the release run with `--locked`; `auto-release.yml` raises this crate's version in it with `Cargo.toml` |
 | Binaries | none: a library crate |
 | Default control API | `https://api.thalovant.com` (`DEFAULT_CONTROL_API_URL`) |
 | Release | `auto-release.yml`, on a push to `main`, when `src/` (tests included), `Cargo.toml` or `LICENSE` changed since the latest `v*` tag, or when no such tag exists: publishes the version in `Cargo.toml` when its tag does not exist yet, else bumps the patch and publishes that |
@@ -24,6 +25,16 @@
 | PKCE, URL, redirect, browser rule, configuration | `src/native_auth.rs` (module `thalovant::native_auth`) |
 | `ThalovantError`, `ApiProblem`, `ApiRefusal` | `src/errors.rs` |
 | Chat apps types and `SecretValue` | `src/chat_apps.rs` (module `thalovant::chat_apps`, re-exported at the crate root) |
+
+## Cleartext, profile and clients
+
+| Item | Value |
+| :-- | :-- |
+| `ws://` endpoint | refused with `ThalovantError::Connection` before the dial, unless the host is `localhost`, in `127.0.0.0/8` or `::1` (`authorized_wss_url`, `is_loopback_host`, `src/transport.rs`) |
+| Recognise it | `ThalovantError::is_cleartext_refused()`; `HubSession::run` and questions return it at once |
+| Opt-in | `allow_cleartext(true)` on `Client`, `RuntimeTransport` or `WssTransport`, or `HubSession::for_identity_with_cleartext(identity, policy, true)`; default `false`; shared by clones; HTTPS and MQTT never take cleartext |
+| `ControlPlane::get_profile()` | `GET /v1/users/profile`, returns `AccountProfile` (`id`, `email`, `display_name`, `role`; the rest in `extra`) |
+| `ControlPlane::list_clients(ClientListOptions)` | `GET /v1/clients?limit=&hub_id=&cursor=&owner_id=&include_spec=false`, returns the API's JSON (`Value`); `limit` 100 by default |
 
 ## Sign-in
 

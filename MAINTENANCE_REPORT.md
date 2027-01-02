@@ -1,3 +1,47 @@
+## 2027-01-01: the release and CI use a committed `Cargo.lock`
+
+Why: a release was built with whatever dependency versions were newest that minute. With the lock file in the repository they are reviewed like any other change, and the workflows have to keep it in step.
+
+Caveats first: no workflow here has run, and the first release is the real test. `Cargo.lock` is generated on another machine and added in a commit of its own; without it these workflows fail. CI no longer tests against the newest dependencies (`AUDIT.md`).
+
+Changed: `auto-release.yml` (the version commit also raises this crate's version in `Cargo.lock`, checked before the push; `--locked` for clippy and the tests), `publish.yml` (`--locked` for clippy and the tests; the published crate's lock file only for a tag without one), `ci.yml` (`--locked` everywhere, the 1.88 job included; the audit reads the committed file), `.gitignore` (the lock file of `smoke/published`), and the notes. The version is raised with an exact edit of one entry and not with `cargo update --workspace --offline`: a fresh runner has no registry index, which `--offline` needs, and online cargo may write more than that entry.
+
+Not changed: the pinned actions, the permissions, the environments, what counts as a release (`Cargo.lock` alone cuts none), `release_guard.py`, which needs no change for that reason.
+
+Verification: the workflows parse as YAML, the plan script compiles, and its edit was tried on a made-up lock file. Not run: any cargo command, any workflow, `actionlint`.
+
+Transparency Report: AI model Claude Opus 5.6 (Claude Code). Actions: changed the workflows and wrote these notes, at the owner's request. Oversight: reviewed through the pull request.
+
+## 2027-01-01: `HubSession::run` stops on a refused `ws://` address
+
+Why: retrying cannot change an address, and a program that kept trying never said why it was offline. The Python, Node, .NET and Swift SDKs stop the same way.
+
+Caveats first: nothing was compiled, formatted or tested, as for the entry below; the 5 new tests have never run. The HTTPS and MQTT refusals of cleartext are still retried (`AUDIT.md`).
+
+Review finding, same day: a caller that joined another caller's refused attempt got the refusal with a prefix, so `is_cleartext_refused` said false. `ThalovantError::of_shared_attempt` (`src/errors.rs`) gives it the same error; one test.
+
+Changed: `src/errors.rs` (`is_cleartext_refused`), `src/session.rs` (`run`, `for_identity_with_cleartext`), `src/question.rs` (a question does not wait), `src/transport.rs` (the error comes from `errors.rs`, same text), `src/client.rs` (doc comment), `contracts/sdk-parity.json` (sha256, a sentence under `session`), and the notes. A predicate and not a new variant: `ThalovantError` is `#[non_exhaustive]`, so a variant would compile, but a program that matches `Connection(_)` would stop catching this, and the other kinds of connection error are told apart the same way.
+
+Not changed: the shared link-keeping vectors, `LinkSupervisor`, every other retry, the workflows, the version.
+
+Verification: `sha256sum`; `check-sdk-parity.py --consumer thalovant-rust-sdk`: "SDK parity reference and thalovant-rust-sdk acceptance records verified" (it compares hashes, it runs no test). Not run: everything listed below.
+
+Transparency Report: AI models Claude Fable 5.2 and Claude Opus 5.6 (Claude Code). Actions: wrote the change, the tests and these notes, at the owner's request. Oversight: reviewed through the pull request.
+
+## 2027-01-01: no `ws://` to another machine without `allow_cleartext`; `get_profile`, `list_clients`; `Cargo.lock` no longer ignored
+
+Why: a security and parity review found that the WebSocket link took `ws://` for any host while the access key is part of the URL, that two account calls of the Python SDK were missing here, and that releases resolve their dependencies afresh because `Cargo.lock` is ignored.
+
+Caveats first: nothing was compiled, formatted, linted or tested. This machine may not build, so the code and its 8 tests are unproven until CI runs. A `ws://` endpoint to another machine that worked yesterday is now refused, in what the release workflow will number as a patch. `Cargo.lock` itself came later (entry above), and `HubSession::run` retried the refusal without end until the entry above.
+
+Changed: `src/transport.rs` (`authorized_wss_url`, `is_loopback_host`, `allow_cleartext` on `WssTransport` and `RuntimeTransport`), `src/client.rs` (`Client::allow_cleartext`), `src/control.rs` (`get_profile`, `AccountProfile`, `list_clients`, `ClientListOptions`), `src/lib.rs` (exports), `src/transport_noise_tests.rs`, `.gitignore`, `contracts/sdk-parity.json` (sha256 of those five source files, a sentence under `control` and `runtime`), and the notes. `QUICK_FACTS.md` gave the version as 0.19.6; it is 0.19.25.
+
+Not changed: the version, the dependencies, the workflows, the reference digests, `contracts/conformance-results.json`. `list_clients` returns plain JSON because the Python SDK names none of its members.
+
+Verification: read against the Python reference at `c2bbc97`; `sha256sum` of the changed files; `check-sdk-parity.py --consumer thalovant-rust-sdk`: "SDK parity reference and thalovant-rust-sdk acceptance records verified" (it compares hashes, it runs no test). Not run: `cargo fmt --check`, clippy, every test, the conformance recording (`THALOVANT_CONFORMANCE_OUT`), a real hub, the real API. The contract wants the suites run before its digests are refreshed; here they were refreshed without, so CI has to pass before this is merged.
+
+Transparency Report: AI models Claude Fable 5.2 and Claude Opus 5.6 (Claude Code). Actions: wrote the change, the tests and these notes, at the owner's request. Oversight: reviewed through the pull request.
+
 ## 2027-01-01: trusted publishing is the only way to publish
 
 Why: the publish workflow still had a path that publishes with a stored token (security review of 2027-01-01, finding 9). The secret does not exist since 2026-12-26; the fallback only waited for someone to add one. The day someone stores a token again "to unblock a release", every build script in the job could read it.

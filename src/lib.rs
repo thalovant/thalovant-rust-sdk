@@ -48,14 +48,15 @@ pub use client::{
 pub use constants::*;
 pub use context::{build_client_context, ClientContextOptions};
 pub use control::{
-    AnalyticsOverviewOptions, ApiToken, BootstrapIdentityOptions, BootstrapIdentityResult,
-    BrowserLoginOptions, BrowserOpener, BrowserPrompt, ControlPlane, DeviceAuthorization,
-    DeviceLoginOptions, DeviceLoginRequest, DevicePrompt, HubSkillWaitOptions,
-    InteractiveLoginOptions, LoginMethod, LoginOptions, MarketplaceSkillsOptions,
-    MemoryListOptions, OperationResource, OperationStatus, ReleaseOptions, SkillInstallOptions,
-    CONNECTION_TYPE_CONNECTOR, CONNECTION_TYPE_HOME_ASSISTANT, DEFAULT_ADMISSION_TIMEOUT,
-    DEFAULT_CONTROL_API_URL, DEFAULT_DEVICE_POLL_INTERVAL, DEFAULT_OPERATION_POLL_INTERVAL,
-    DEFAULT_SKILL_SOURCE_TYPE, HOME_ASSISTANT_CLIENT_ID, HOME_ASSISTANT_SCOPES,
+    AccountProfile, AnalyticsOverviewOptions, ApiToken, BootstrapIdentityOptions,
+    BootstrapIdentityResult, BrowserLoginOptions, BrowserOpener, BrowserPrompt, ClientListOptions,
+    ControlPlane, DeviceAuthorization, DeviceLoginOptions, DeviceLoginRequest, DevicePrompt,
+    HubSkillWaitOptions, InteractiveLoginOptions, LoginMethod, LoginOptions,
+    MarketplaceSkillsOptions, MemoryListOptions, OperationResource, OperationStatus,
+    ReleaseOptions, SkillInstallOptions, CONNECTION_TYPE_CONNECTOR, CONNECTION_TYPE_HOME_ASSISTANT,
+    DEFAULT_ADMISSION_TIMEOUT, DEFAULT_CONTROL_API_URL, DEFAULT_DEVICE_POLL_INTERVAL,
+    DEFAULT_OPERATION_POLL_INTERVAL, DEFAULT_SKILL_SOURCE_TYPE, HOME_ASSISTANT_CLIENT_ID,
+    HOME_ASSISTANT_SCOPES,
 };
 pub use errors::{connection_problem_code, ApiProblem, ApiRefusal, Result, ThalovantError};
 pub use events::{

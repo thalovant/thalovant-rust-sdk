@@ -470,12 +470,27 @@ impl HubSession {
     /// is reported as a refusal ([`ThalovantError::is_hub_refused`]); right
     /// as an XX handshake ended, as the hub refusing this client's own key
     /// ([`ThalovantError::is_client_key_rejected`]).
+    ///
+    /// A `ws://` hub on another machine is refused
+    /// ([`ThalovantError::is_cleartext_refused`]);
+    /// [`HubSession::for_identity_with_cleartext`] can allow it.
     pub fn for_identity(identity: Identity, policy: HubSessionPolicy) -> Result<Self> {
+        Self::for_identity_with_cleartext(identity, policy, false)
+    }
+    /// [`HubSession::for_identity`], with [`Client::allow_cleartext`] set to
+    /// `allow_cleartext` on every client it makes: `true` lets them dial a
+    /// plain `ws://` hub that is not on this machine, where anyone on the
+    /// path reads the access key. Only for a network you trust.
+    pub fn for_identity_with_cleartext(
+        identity: Identity,
+        policy: HubSessionPolicy,
+        allow_cleartext: bool,
+    ) -> Result<Self> {
         Self::new(
             move || {
                 let identity = identity.clone();
                 async move {
-                    let client = Client::auto(identity)?;
+                    let client = Client::auto(identity)?.allow_cleartext(allow_cleartext);
                     connect_for_session(client, crate::client::DEFAULT_CONNECT_TIMEOUT).await
                 }
             },
@@ -1074,7 +1089,9 @@ impl HubSession {
     /// cannot use at all ([`ThalovantError::MissingIdentityField`],
     /// [`ThalovantError::InvalidIdentity`],
     /// [`ThalovantError::UnsupportedProtocol`]) ends it at once with that
-    /// error; everything else is retried.
+    /// error, and so does a `ws://` address this SDK will not dial
+    /// ([`ThalovantError::is_cleartext_refused`]), also when a background
+    /// [`HubSession::warm`] met it first; everything else is retried.
     pub async fn run(&self) -> Result<()> {
         self.run_watching(Moves::new()).await
     }
@@ -1171,6 +1188,8 @@ impl HubSession {
                     | ThalovantError::InvalidIdentity(_)
                     | ThalovantError::UnsupportedProtocol(_)),
                 ) => return Err(error),
+                // The address, not the network: no supervisor is asked.
+                Err(error) if error.is_cleartext_refused() => return Err(error),
                 Err(_) => supervisor.after(LinkOutcome::Failed, origin.elapsed()),
             };
             if self.inner.closed.load(Ordering::Acquire) {
@@ -1668,6 +1687,104 @@ mod tests {
         }))
         .unwrap();
         Client::with_protocol(identity, crate::HubProtocol::Wss).unwrap()
+    }
+
+    fn ws_identity(endpoint: &str) -> Identity {
+        Identity::from_value(serde_json::json!({
+            "access_key": "fixture", "password": "password", "site_id": "fixture",
+            "default_master": "https://hub.example",
+            "data_plane_endpoints": {"wss": endpoint},
+        }))
+        .unwrap()
+    }
+
+    /// A session whose first `up` clients are fine and whose every later one
+    /// is refused for its `ws://` address, and how many it built.
+    fn refused_address_after(up: usize) -> (HubSession, Arc<AtomicUsize>) {
+        let builds = Arc::new(AtomicUsize::new(0));
+        let count = builds.clone();
+        let factory = move || {
+            let build = count.fetch_add(1, Ordering::SeqCst);
+            async move {
+                if build < up {
+                    return Ok(client());
+                }
+                let client = Client::auto(ws_identity("ws://hub.invalid:5678"))?;
+                connect_for_session(client, Duration::from_secs(5)).await
+            }
+        };
+        let session = HubSession::new(factory, HubSessionPolicy::default()).unwrap();
+        (session, builds)
+    }
+
+    /// The first wait of the retry ladder is 10 s, so an answer within 5 s is
+    /// one that did not wait for it.
+    async fn at_once<T>(work: impl Future<Output = T>) -> T {
+        tokio::time::timeout(Duration::from_secs(5), work)
+            .await
+            .expect("it waited")
+    }
+
+    #[tokio::test]
+    async fn run_returns_a_refused_ws_address_at_once() {
+        let (session, builds) = refused_address_after(0);
+        let error = at_once(session.run()).await.unwrap_err();
+        assert!(error.is_cleartext_refused(), "{error:?}");
+        assert!(error.is_connection_error());
+        assert!(error.to_string().contains("hub.invalid"), "{error}");
+        assert_eq!(builds.load(Ordering::SeqCst), 1);
+        session.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn run_reports_a_refused_ws_address_a_warm_already_met() {
+        let (session, builds) = refused_address_after(0);
+        let warmed = session.warm().unwrap().await.unwrap();
+        assert!(warmed.unwrap_err().is_cleartext_refused());
+        // The ladder holds the next background attempt back, not `run`.
+        assert!(session.warm().is_none());
+        let error = at_once(session.run()).await.unwrap_err();
+        assert!(error.is_cleartext_refused(), "{error:?}");
+        assert_eq!(builds.load(Ordering::SeqCst), 2);
+        session.close().await.unwrap();
+    }
+
+    /// A session that had a link keeps a question for a link that is gone for
+    /// a moment; not for an address that is refused.
+    #[tokio::test]
+    async fn a_question_does_not_wait_for_a_refused_ws_address() {
+        let (session, builds) = refused_address_after(1);
+        let dropped: Result<()> = session
+            .call(|_| async { Err(ThalovantError::Connection("dropped".into())) })
+            .await;
+        assert!(dropped.is_err() && !session.held());
+        let error = at_once(session.ask("hello", AskOptions::default()))
+            .await
+            .unwrap_err();
+        assert!(error.is_cleartext_refused(), "{error:?}");
+        assert_eq!(builds.load(Ordering::SeqCst), 2, "it was dialled again");
+        session.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_session_for_an_identity_can_allow_cleartext() {
+        // Not loopback by name, and never another machine: nothing leaves,
+        // and nothing listens on that port.
+        let identity = ws_identity("ws://0.0.0.0:9");
+        let policy = HubSessionPolicy::default();
+        for session in [
+            HubSession::for_identity(identity.clone(), policy).unwrap(),
+            HubSession::for_identity_with_cleartext(identity.clone(), policy, false).unwrap(),
+        ] {
+            let error = session.connect().await.unwrap_err();
+            assert!(error.is_cleartext_refused(), "{error:?}");
+            session.close().await.unwrap();
+        }
+        let session = HubSession::for_identity_with_cleartext(identity, policy, true).unwrap();
+        // Dialled, so the error is the network's.
+        let error = session.connect().await.unwrap_err();
+        assert!(!error.is_cleartext_refused(), "{error:?}");
+        session.close().await.unwrap();
     }
 
     fn event(name: &str, n: u64) -> Event {

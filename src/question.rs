@@ -29,9 +29,14 @@ const PAUSES: [Duration; 5] = [
 ];
 
 /// Whether `error` is a link that may come back. A hub that refused the
-/// credentials or changed its key will say so again.
+/// credentials or changed its key will say so again, and an address this SDK
+/// will not dial stays refused.
 pub(crate) fn worth_waiting_for(error: &ThalovantError) -> bool {
-    if error.is_hub_refused() || error.is_client_key_rejected() || error.is_hub_key_changed() {
+    if error.is_hub_refused()
+        || error.is_client_key_rejected()
+        || error.is_hub_key_changed()
+        || error.is_cleartext_refused()
+    {
         return false;
     }
     matches!(
