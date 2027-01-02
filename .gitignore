@@ -1,4 +1,6 @@
 /target/
+# The published-crate check resolves afresh. The crate's own Cargo.lock is committed.
+/smoke/published/Cargo.lock
 *.rs.bk
 .env
 _identity.json

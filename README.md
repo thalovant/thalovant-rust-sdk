@@ -631,7 +631,7 @@ let clients = control
 
 ## Development
 
-Commit `Cargo.lock` whenever it changes: releases are built with it.
+`Cargo.lock` is committed, and CI fails when it does not match `Cargo.toml`. After a change of dependencies, run `CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS=fallback cargo update --workspace` (without `--workspace`, every dependency moves) and commit both files.
 
 ```bash
 cargo fmt --check

@@ -42,9 +42,11 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo fmt --check
-      - run: cargo clippy --all-targets --all-features -- -D warnings
+      # --locked, here and below: fails when Cargo.lock does not match
+      # Cargo.toml, instead of quietly testing other versions.
+      - run: cargo clippy --locked --all-targets --all-features -- -D warnings
       # Limit expensive Argon2 fixtures competing for CPU on smaller runners.
-      - run: cargo test --all-features -- --test-threads=2
+      - run: cargo test --locked --all-features -- --test-threads=2
       - run: cargo package --allow-dirty --list
 
   minimum-rust:
@@ -64,15 +66,11 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      # No Cargo.lock is committed, so this job resolves dependencies fresh.
-      # Without MSRV-aware resolution it takes the newest release of each,
-      # and one that raises its own rust-version past ours (uuid 1.27.0 needs
-      # 1.89) fails the job without any change here. "fallback" picks the
-      # newest version that still supports `rust-version`, which is what a
-      # 1.88 user's Cargo resolves too.
-      - run: cargo test --all-targets --all-features -- --test-threads=2
-        env:
-          CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS: fallback
+      # Every version in Cargo.lock has to build on 1.88. The newest release
+      # of a dependency may not (uuid 1.27.0 needs 1.89), so refresh the file
+      # with CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS=fallback: cargo then
+      # takes the newest version that still supports `rust-version`.
+      - run: cargo test --locked --all-targets --all-features -- --test-threads=2
 
   security:
     name: RustSec dependency audit
@@ -81,7 +79,8 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable
-      - run: cargo generate-lockfile
+      # The committed Cargo.lock is audited, once it is known to be up to date.
+      - run: cargo metadata --locked --format-version 1 > /dev/null
       # The released binary, checked against the checksum the action records,
       # instead of two minutes compiling it.
       - uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87 # v2.91.8

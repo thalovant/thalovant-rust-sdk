@@ -7,7 +7,7 @@
 | Version | 0.19.25 (`Cargo.toml`; the user agent reads it through `CARGO_PKG_VERSION`) |
 | Rust | 1.88 or newer (`rust-version`), edition 2021 |
 | Licence | MIT |
-| `Cargo.lock` | must be committed; not in the repository yet (`AUDIT.md`, 2027-01-01) |
+| `Cargo.lock` | committed; CI and the release run with `--locked`; `auto-release.yml` raises this crate's version in it with `Cargo.toml` |
 | Binaries | none: a library crate |
 | Default control API | `https://api.thalovant.com` (`DEFAULT_CONTROL_API_URL`) |
 | Release | `auto-release.yml`, on a push to `main`, when `src/` (tests included), `Cargo.toml` or `LICENSE` changed since the latest `v*` tag, or when no such tag exists: publishes the version in `Cargo.toml` when its tag does not exist yet, else bumps the patch and publishes that |

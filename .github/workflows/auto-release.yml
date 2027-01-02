@@ -110,6 +110,16 @@ jobs:
               file_path = pathlib.Path(path)
               file_path.write_text(file_path.read_text().replace(old, new))
 
+          def replace_locked_version(old: str, new: str) -> None:
+              # Only this crate's own entry, which has no source line. Cargo is
+              # not asked to write the file, so no dependency can move with it.
+              lock = pathlib.Path("Cargo.lock")
+              text = lock.read_text()
+              entry = '[[package]]\nname = "thalovant"\nversion = "{}"\ndependencies = [\n'
+              if text.count(entry.format(old)) != 1:
+                  raise SystemExit(f"Cargo.lock does not hold exactly one entry for thalovant {old}")
+              lock.write_text(text.replace(entry.format(old), entry.format(new)))
+
           changed = changed_since_latest_tag()
           if changed != ["<initial-release>"] and not any(is_relevant(path) for path in changed):
               current = version()
@@ -126,9 +136,10 @@ jobs:
               next_version = bump_patch(current)
               replace("Cargo.toml", f'version = "{current}"', f'version = "{next_version}"')
               replace("src/constants.rs", f"thalovant-rust-sdk/{current}", f"thalovant-rust-sdk/{next_version}")
+              replace_locked_version(current, next_version)
               git("config", "user.name", "github-actions[bot]")
               git("config", "user.email", "41898282+github-actions[bot]@users.noreply.github.com")
-              git("add", "Cargo.toml", "src/constants.rs")
+              git("add", "Cargo.toml", "Cargo.lock", "src/constants.rs")
               # [skip ci]: an app's push starts workflows, which the workflow token's
               # did not. The release job tests this very commit.
               git("commit", "-m", f"release: bump Rust SDK to {next_version} [skip ci]")
@@ -143,6 +154,12 @@ jobs:
               output.write(f"tag=v{current}\n")
               output.write(f"release_sha={git('rev-parse', 'HEAD')}\n")
           PY
+
+      # Before the version commit leaves this runner: fails when cargo would
+      # write another Cargo.lock for it. Builds nothing.
+      - name: Check that Cargo.lock matches the version commit
+        if: steps.plan.outputs.version_commit == 'true'
+        run: cargo metadata --locked --format-version 1 > /dev/null
 
       # main takes changes through pull requests only. The version commit is
       # the one exception: one GitHub App may push it. Its client id and key
@@ -196,7 +213,7 @@ jobs:
 
       - name: Run clippy
         if: needs.plan.outputs.release_needed == 'true'
-        run: cargo clippy --all-targets --all-features -- -D warnings
+        run: cargo clippy --locked --all-targets --all-features -- -D warnings
 
       - name: Run tests
         if: needs.plan.outputs.release_needed == 'true'
@@ -205,7 +222,7 @@ jobs:
         env:
           CARGO_PROFILE_DEV_OPT_LEVEL: 2
           CARGO_PROFILE_TEST_OPT_LEVEL: 2
-        run: cargo test --all-features -- --test-threads=2
+        run: cargo test --locked --all-features -- --test-threads=2
 
       - name: Check package contents
         if: needs.plan.outputs.release_needed == 'true'
