@@ -1,3 +1,19 @@
+## 2027-01-02: Python reference 8fffb9096b07 recorded, no code change
+
+Why: thalovant-python-sdk #145 refuses a redirect of a hub request on a session the caller passes in as well, so its reference moved from `9204bba5f275` to `8fffb9096b07`. The Python release waits until every SDK has recorded it. Nothing is needed here: this SDK already refuses a redirect wherever a request carries the access key or a token.
+
+Limits first: no test here answers a WebSocket upgrade with a redirect; the account API and HTTPS polling have one each (`control_redirects_never_forward_credentials_or_login_bodies` in `src/control.rs`, `http_noise_refuses_redirect_even_with_permissive_custom_builder` in `src/transport_noise_tests.rs`). Over WebSocket the error carries the status only, without the words "answered with a redirect".
+
+Checked at `main` 9aa28376:
+
+- Account API, sign-in and device login: `ControlPlane::new` builds the only client with `redirect::Policy::none()` (`src/control.rs`, line 563); the one sender (line 2536) also turns any 3xx answer into an error (line 2544). The caller cannot supply a client.
+- Hub link over HTTPS polling: `HttpTransport::with_options_and_http_client_builder` sets `redirect::Policy::none()` on the builder the caller gives, after the caller's own settings (`src/transport.rs`, line 1477); every request uses that client (line 1920).
+- Hub link over WebSocket: `connect_async` of tokio-tungstenite 0.24 (`src/transport.rs`, line 2218) follows no redirect: any answer other than 101 is an error. The caller cannot supply a connector.
+
+Changed: `contracts/sdk-parity.json`. Verification: the sha256 of every evidence file was compared with the manifest, all equal. Not run: the parity checker, the build, the tests.
+
+Transparency Report: AI model Claude Fable 5.2 (Claude Code). Actions: read the request paths, recorded the reference, wrote this entry. Oversight: task set by the owner; reviewed through the pull request.
+
 ## 2027-01-01: the tests no longer run in the job that publishes
 
 Why: the job `publish` of `publish.yml` can get the crates.io identity and sign attestations, and it also ran clippy, the tests, the build of the packaged crate and `cargo install cargo-cyclonedx`. Build scripts, macros, test dependencies and the SBOM tool ran where a crate can be published (security review after the theft of CI secrets on 2026-12-31). The committed `Cargo.lock` lowered that risk; this removes it.
