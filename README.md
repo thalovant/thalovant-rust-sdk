@@ -608,7 +608,30 @@ the details from the error with `status_code()`, `api_code()`, `api_detail()`
 `answer_home_requests`, `home_response`, and `LinkSupervisor` are exported for
 Home Assistant integrations; see the crate API reference.
 
+## A hub without TLS
+
+A `ws://` hub on another machine is refused: the access key is part of the WebSocket URL, and anyone on the path could read it. Use its `wss://` endpoint. `localhost`, `127.0.0.0/8` and `::1` are accepted. On a network you trust you can opt in, which encrypts nothing:
+
+```rust
+let client = Client::auto(identity)?.allow_cleartext(true);
+```
+
+`HubSession::run()` keeps trying on this refusal instead of returning it, so call `HubSession::connect()` once first.
+
+## Your account and its clients
+
+```rust
+let me = control.get_profile().await?;
+println!("{:?} {:?}", me.display_name, me.role);
+
+let clients = control
+    .list_clients(ClientListOptions { hub_id: Some("hub-id".into()), ..Default::default() })
+    .await?; // the API's JSON, as list_hubs returns it
+```
+
 ## Development
+
+Commit `Cargo.lock` whenever it changes: releases are built with it.
 
 ```bash
 cargo fmt --check

@@ -91,6 +91,31 @@ pub struct OperationResource {
     pub links: HashMap<String, Option<String>>,
 }
 
+/// The signed-in account, from [`ControlPlane::get_profile`].
+///
+/// `id`, `email`, `display_name` and `role` are the members the Python
+/// reference names. Each is `None` when the API leaves it out or sends
+/// `null`. Every other member of the answer is kept in `extra`, as sent.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
+#[non_exhaustive]
+pub struct AccountProfile {
+    /// The account's id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    /// The account's email address.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub email: Option<String>,
+    /// The name the account shows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
+    /// The account's role, as the API names it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<String>,
+    /// Every other member of the answer, as the API sent it.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
 #[derive(Clone)]
 pub struct ControlPlane {
     pub api_url: String,
@@ -406,6 +431,37 @@ pub struct MemoryListOptions {
     pub include_expired: bool,
     pub limit: Option<u32>,
     pub offset: Option<u32>,
+}
+
+/// Options for [`ControlPlane::list_clients`].
+///
+/// The default asks for up to 100 clients, of every hub the caller can see,
+/// each with its `spec`: the Python reference's defaults.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ClientListOptions {
+    /// Only the clients of this hub: sent as `hub_id` when not blank.
+    pub hub_id: Option<String>,
+    /// The most clients to return. Always sent; 100 by default.
+    pub limit: u32,
+    /// Where to continue a listing: sent as `cursor` when not blank.
+    pub cursor: Option<String>,
+    /// Only the clients of this owner: sent as `owner_id` when not blank.
+    pub owner_id: Option<String>,
+    /// Whether each client comes with its `spec`. `true` by default, and
+    /// then nothing is sent; `false` sends `include_spec=false`.
+    pub include_spec: bool,
+}
+
+impl Default for ClientListOptions {
+    fn default() -> Self {
+        Self {
+            hub_id: None,
+            limit: 100,
+            cursor: None,
+            owner_id: None,
+            include_spec: true,
+        }
+    }
 }
 
 /// Options for [`ControlPlane::release_hub`] and
@@ -1048,6 +1104,25 @@ impl ControlPlane {
             // the API said like any other call, its Retry-After wait included.
             _ => Err(api_response_error(status, &text).with_header_wait(header_wait)),
         }
+    }
+
+    /// The signed-in account: `GET /v1/users/profile`, with the access token.
+    ///
+    /// The API wraps the profile in `data`; this returns what is inside, or
+    /// the whole answer when it has no `data` object, as the Python reference
+    /// does. A refusal is the [`ThalovantError::ApiResponse`] every other read
+    /// returns; [`ThalovantError::api_refusal`] tells a token that no longer
+    /// works.
+    pub async fn get_profile(&self) -> Result<AccountProfile> {
+        let mut body = self
+            .request("GET", "/v1/users/profile", None, None, true)
+            .await?;
+        let profile = if body["data"].is_object() {
+            body["data"].take()
+        } else {
+            body
+        };
+        Ok(serde_json::from_value(profile)?)
     }
 
     pub async fn list_hubs(
@@ -2011,6 +2086,24 @@ impl ControlPlane {
             true,
         )
         .await
+    }
+
+    /// List the clients (hub connections) visible to the caller:
+    /// `GET /v1/clients`, with the access token.
+    ///
+    /// Returns the API's answer as it is, like [`ControlPlane::list_hubs`]:
+    /// the Python reference names none of its members. With `include_spec`
+    /// it can hold connection settings, so do not log it whole.
+    pub async fn list_clients(&self, opts: ClientListOptions) -> Result<Value> {
+        let mut params = vec![format!("limit={}", opts.limit)];
+        push_query_param(&mut params, "hub_id", opts.hub_id.as_deref());
+        push_query_param(&mut params, "cursor", opts.cursor.as_deref());
+        push_query_param(&mut params, "owner_id", opts.owner_id.as_deref());
+        if !opts.include_spec {
+            params.push("include_spec=false".to_string());
+        }
+        let path = format!("/v1/clients?{}", params.join("&"));
+        self.request("GET", &path, None, None, true).await
     }
 
     /// Delete a client (a hub connection).
@@ -4763,6 +4856,149 @@ mod tests {
             "unexpected request: {}",
             recorded(&requests, 6)
         );
+    }
+
+    #[tokio::test]
+    async fn get_profile_reads_what_is_inside_data() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind test server");
+        let address = listener.local_addr().expect("test server address");
+        let answers = std::sync::Mutex::new(vec![
+            // No `data` object: the answer itself is the profile.
+            r#"{"id":"user-2","email":"ada@example.com","role":"admin","data":null}"#,
+            r#"{"data":{"id":"user-1","email":"zoe@example.com","display_name":"Zoé Bérubé","role":"user","made_up":{"kept":true}}}"#,
+        ]);
+        let (server, requests) = spawn_recording_server(listener, 2, move |_| {
+            let body = answers.lock().expect("answers").pop();
+            ("200 OK", body.expect("one answer per request"))
+        });
+
+        let control = ControlPlane::new(format!("http://{address}"), Some("token".to_string()));
+        let wrapped = control.get_profile().await.expect("wrapped profile");
+        let bare = control.get_profile().await.expect("bare profile");
+        server.join().expect("test server finished");
+
+        assert_eq!(wrapped.id.as_deref(), Some("user-1"));
+        assert_eq!(wrapped.email.as_deref(), Some("zoe@example.com"));
+        assert_eq!(wrapped.display_name.as_deref(), Some("Zoé Bérubé"));
+        assert_eq!(wrapped.role.as_deref(), Some("user"));
+        // A member this SDK does not name is kept as sent.
+        assert_eq!(wrapped.extra["made_up"]["kept"], Value::Bool(true));
+        assert_eq!(wrapped.extra.len(), 1);
+
+        assert_eq!(bare.id.as_deref(), Some("user-2"));
+        assert_eq!(bare.role.as_deref(), Some("admin"));
+        assert_eq!(bare.display_name, None);
+
+        for index in 0..2 {
+            let request = recorded(&requests, index);
+            assert!(
+                request.starts_with("GET /v1/users/profile HTTP/1.1\r\n"),
+                "unexpected request: {request}"
+            );
+            assert!(
+                request
+                    .to_ascii_lowercase()
+                    .contains("\r\nauthorization: bearer token\r\n"),
+                "the profile needs the access token: {request}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn list_clients_sends_the_references_query_and_returns_the_answer() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind test server");
+        let address = listener.local_addr().expect("test server address");
+        let answer = r#"{"data":[{"id":"client-1"}],"made_up":{"next":"page-2"}}"#;
+        let (server, requests) = spawn_recording_server(listener, 3, move |_| ("200 OK", answer));
+
+        let control = ControlPlane::new(format!("http://{address}"), Some("token".to_string()));
+        let listed = control
+            .list_clients(ClientListOptions::default())
+            .await
+            .expect("list clients");
+        control
+            .list_clients(ClientListOptions {
+                hub_id: Some("hub 1".to_string()),
+                limit: 5,
+                cursor: Some("a+b".to_string()),
+                owner_id: Some("owner-1".to_string()),
+                include_spec: false,
+            })
+            .await
+            .expect("list clients with every option");
+        control
+            .list_clients(ClientListOptions {
+                hub_id: Some("   ".to_string()),
+                cursor: Some(String::new()),
+                ..Default::default()
+            })
+            .await
+            .expect("list clients with blank options");
+        server.join().expect("test server finished");
+
+        // The whole answer, as the API sent it.
+        assert_eq!(listed, serde_json::from_str::<Value>(answer).unwrap());
+        for (index, target) in [
+            "/v1/clients?limit=100",
+            "/v1/clients?limit=5&hub_id=hub%201&cursor=a%2Bb&owner_id=owner-1&include_spec=false",
+            "/v1/clients?limit=100",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let request = recorded(&requests, index);
+            assert!(
+                request.starts_with(&format!("GET {target} HTTP/1.1\r\n")),
+                "unexpected request: {request}"
+            );
+            assert!(
+                request
+                    .to_ascii_lowercase()
+                    .contains("\r\nauthorization: bearer token\r\n"),
+                "listing clients needs the access token: {request}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn profile_and_client_reads_are_refused_like_every_other_read() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind test server");
+        let address = listener.local_addr().expect("test server address");
+        let (server, _requests) = spawn_recording_server(listener, 2, |request| {
+            if request.starts_with("GET /v1/users/profile ") {
+                ("401 Unauthorized", r#"{"detail":"Invalid token"}"#)
+            } else {
+                ("403 Forbidden", r#"{"detail":"Insufficient scopes"}"#)
+            }
+        });
+
+        let control = ControlPlane::new(format!("http://{address}"), Some("token".to_string()));
+        let revoked = control
+            .get_profile()
+            .await
+            .expect_err("a refused token must fail");
+        let scopeless = control
+            .list_clients(ClientListOptions::default())
+            .await
+            .expect_err("a missing scope must fail");
+        server.join().expect("test server finished");
+        for (error, status) in [(revoked, 401), (scopeless, 403)] {
+            assert_eq!(error.status_code(), Some(status));
+            assert_eq!(error.api_refusal(), Some(ApiRefusal::Auth), "{error:?}");
+        }
+
+        // No token: nothing is sent, so nothing has to listen.
+        let signed_out = ControlPlane::new("http://127.0.0.1:9", None);
+        for error in [
+            signed_out.get_profile().await.map(|_| ()),
+            signed_out
+                .list_clients(ClientListOptions::default())
+                .await
+                .map(|_| ()),
+        ] {
+            let error = error.expect_err("no access token");
+            assert!(matches!(error, ThalovantError::Api(_)), "{error:?}");
+        }
     }
 
     #[tokio::test]

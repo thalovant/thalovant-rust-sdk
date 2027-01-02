@@ -36,11 +36,11 @@
 - **Proposed solution:** on release paths, check out every sibling SDK and run the checker with `--workspace ... --release`, keeping the consumer check for pull requests; decide it fleet-wide, since every SDK reuses the same workflow shape.
 - **Impact:** a release cannot ship while the fleet is behind; a release then waits on every sibling SDK's acknowledgement.
 
-## 6. Accept `ws://` only for a loopback hub, in every SDK at once
+## 6. One shared vector for the `ws://` rule, and a `run` that stops on it
 
-- **Problem:** `authorized_wss_url` in `src/transport.rs` accepts `ws://` and puts `authorization` (base64 of `user-agent:access_key`) in the upgrade URL before Noise starts, so on a `ws://` endpoint the access key crosses the network in the clear (CodeRabbit on #30). The HTTP transport (`require_tls_endpoint`) and MQTT (`mqtt_options_for_identity`) already refuse cleartext for that reason. The Python reference accepts `ws://` the same way (`_hive.py`), so this port matches it and cannot change alone (`AUDIT.md`, Open).
-- **Proposed solution:** in the Python reference first, then in every port: accept `ws://` only when the address actually connected to is loopback (`127.0.0.0/8` or `::1`). A host name such as `localhost` counts only after it resolves to loopback, and the checked address is the one used for the connection. Add a shared vector for it. `validate_control_request_url` in `src/control.rs` allows `http://localhost` by name alone, so the same tightening fits there.
-- **Impact:** limits the unencrypted access key to loopback connections, which never leave the machine, instead of any host. A client pointed at a `ws://` hub on another host fails to connect until its identity names a `wss://` endpoint, so this needs a minor release and a changelog note in each SDK.
+- **Problem:** each SDK now refuses `ws://` off loopback with its own tests, and they differ on rare spellings (`AUDIT.md`, 2027-01-01). `HubSession::run` also retries the refusal for ever, though no retry can change it.
+- **Proposed solution:** a vector file of endpoints and verdicts in the Python reference, run by every port. In the same round, a link outcome for "this configuration is refused" that ends `run` with the error, for the cleartext refusals of WSS, HTTPS and MQTT alike.
+- **Impact:** the SDKs agree by test, and a misconfigured long-running program says why it is offline. Changes `link-keeping-vectors.json`, so every SDK moves together.
 
 ## 7. Let test-only changes under `src/` merge without a release
 

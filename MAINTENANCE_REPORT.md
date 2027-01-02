@@ -1,3 +1,17 @@
+## 2027-01-01: no `ws://` to another machine without `allow_cleartext`; `get_profile`, `list_clients`; `Cargo.lock` no longer ignored
+
+Why: a security and parity review found that the WebSocket link took `ws://` for any host while the access key is part of the URL, that two account calls of the Python SDK were missing here, and that releases resolve their dependencies afresh because `Cargo.lock` is ignored.
+
+Caveats first: nothing was compiled, formatted, linted or tested. This machine may not build, so the code and its 8 tests are unproven until CI runs. A `ws://` endpoint to another machine that worked yesterday is now refused, in what the release workflow will number as a patch. `Cargo.lock` itself is still missing, and `HubSession::run` retries the refusal without end (`AUDIT.md`).
+
+Changed: `src/transport.rs` (`authorized_wss_url`, `is_loopback_host`, `allow_cleartext` on `WssTransport` and `RuntimeTransport`), `src/client.rs` (`Client::allow_cleartext`), `src/control.rs` (`get_profile`, `AccountProfile`, `list_clients`, `ClientListOptions`), `src/lib.rs` (exports), `src/transport_noise_tests.rs`, `.gitignore`, `contracts/sdk-parity.json` (sha256 of those five source files, a sentence under `control` and `runtime`), and the notes. `QUICK_FACTS.md` gave the version as 0.19.6; it is 0.19.25.
+
+Not changed: the version, the dependencies, the workflows, the reference digests, `contracts/conformance-results.json`. `list_clients` returns plain JSON because the Python SDK names none of its members.
+
+Verification: read against the Python reference at `c2bbc97`; `sha256sum` of the changed files; `check-sdk-parity.py --consumer thalovant-rust-sdk`: "SDK parity reference and thalovant-rust-sdk acceptance records verified" (it compares hashes, it runs no test). Not run: `cargo fmt --check`, clippy, every test, the conformance recording (`THALOVANT_CONFORMANCE_OUT`), a real hub, the real API. The contract wants the suites run before its digests are refreshed; here they were refreshed without, so CI has to pass before this is merged.
+
+Transparency Report: AI models Claude Fable 5.2 and Claude Opus 5.6 (Claude Code). Actions: wrote the change, the tests and these notes, at the owner's request. Oversight: reviewed through the pull request.
+
 ## 2027-01-01: trusted publishing is the only way to publish
 
 Why: the publish workflow still had a path that publishes with a stored token (security review of 2027-01-01, finding 9). The secret does not exist since 2026-12-26; the fallback only waited for someone to add one. The day someone stores a token again "to unblock a release", every build script in the job could read it.

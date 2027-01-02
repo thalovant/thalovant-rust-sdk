@@ -4845,3 +4845,77 @@ async fn an_attempt_overtaken_by_a_close_touches_no_newer_link() {
     let _gate = client.transport.control().lock().await;
     assert!(!client.healthcheck().await.connected);
 }
+
+/// A `ws://` hub off this machine is refused before anything is sent: the
+/// access key rides in the upgrade URL. The refusal names the host, never
+/// the key, and is kept as the link's last error.
+#[tokio::test]
+async fn a_ws_hub_off_this_machine_is_refused_before_the_dial() {
+    let state = FixtureDir::new();
+    let identity = wss_identity("ws://hub.invalid:5678");
+    let client = crate::Client::with_protocol(identity, HubProtocol::Wss).unwrap();
+    let RuntimeTransport::Wss(wss) = &client.transport else {
+        panic!("a WSS client")
+    };
+    wss.set_noise_state_dir(Some(state.0.clone())).await;
+    let authorization = wss.authorization();
+
+    let error = timeout(Duration::from_secs(5), client.connect())
+        .await
+        .expect("refused without waiting for the network")
+        .expect_err("a ws:// hub off this machine was dialled");
+    assert!(matches!(error, ThalovantError::Connection(_)), "{error:?}");
+    assert!(error.is_connection_error());
+    assert!(!error.is_hub_refused(), "not the hub's verdict: {error:?}");
+    let message = error.to_string();
+    assert!(
+        message.starts_with("connection error: refusing ws:// to hub.invalid: the access key"),
+        "{message}"
+    );
+    assert!(message.contains("allow_cleartext(true)"), "{message}");
+
+    let health = client.transport.healthcheck().await;
+    assert!(!health.connected);
+    let last_error = health.last_error.unwrap_or_default();
+    for text in [message.as_str(), last_error.as_str()] {
+        assert!(!text.contains("test-access"), "{text}");
+        assert!(!text.contains(&authorization), "{text}");
+        assert!(!text.contains("authorization="), "{text}");
+    }
+}
+
+/// The opt-in is off until asked for, reaches the transport whichever way it
+/// is set, and is shared by every clone.
+#[tokio::test]
+async fn allow_cleartext_is_off_by_default_and_shared_by_clones() {
+    fn allowed(transport: &RuntimeTransport) -> bool {
+        let RuntimeTransport::Wss(wss) = transport else {
+            panic!("a WSS transport")
+        };
+        wss.state.allow_cleartext.load(Ordering::Acquire)
+    }
+    let identity = wss_identity("ws://hub.invalid:5678");
+
+    let client = crate::Client::with_protocol(identity.clone(), HubProtocol::Wss).unwrap();
+    assert!(!allowed(&client.transport), "off by default");
+    let clone = client.clone();
+    let client = client.allow_cleartext(true);
+    assert!(allowed(&client.transport));
+    assert!(allowed(&clone.transport), "a clone shares the setting");
+    let client = client.allow_cleartext(false);
+    assert!(!allowed(&client.transport));
+
+    let runtime = RuntimeTransport::for_protocol(identity.clone(), HubProtocol::Wss)
+        .unwrap()
+        .allow_cleartext(true);
+    assert!(allowed(&runtime));
+
+    let wss = WssTransport::new(identity.clone()).allow_cleartext(true);
+    assert!(allowed(&RuntimeTransport::Wss(wss)));
+
+    // HTTPS and MQTT refuse cleartext themselves: the switch changes nothing.
+    let http = RuntimeTransport::for_protocol(identity, HubProtocol::Https)
+        .unwrap()
+        .allow_cleartext(true);
+    assert!(matches!(http, RuntimeTransport::Http(_)));
+}

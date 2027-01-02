@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.19.26 — Unreleased
+
+**What may break for you: a `ws://` link to a hub on another machine is refused unless you allow it.** The release workflow sets the version.
+
+- The hub access key is part of the WebSocket URL, so over `ws://` anyone on the path could read it. `connect` now fails with `ThalovantError::Connection` before anything is sent: "refusing ws:// to <host>: the access key would travel unencrypted; use wss://, or set allow_cleartext(true) if you trust this network". `localhost`, `127.0.0.0/8` and `::1` still work; no name is resolved, so another name for your own machine is refused too. `wss://` is unchanged, and HTTPS and MQTT already refused a link without TLS.
+- Use a `wss://` endpoint. On a network you trust: `Client::auto(identity)?.allow_cleartext(true)`. `RuntimeTransport` and `WssTransport` have the same method.
+- `HubSession::run` takes the refusal for a failed attempt and tries again without end; `HubSession::connect` and `Client::connect` return it. `HubSession::for_identity` cannot opt in: use `HubSession::new` with your own connect function.
+- **New: `ControlPlane::get_profile()`**, the signed-in account (`GET /v1/users/profile`), as an `AccountProfile`.
+- **New: `ControlPlane::list_clients(ClientListOptions)`**, the clients (hub connections) you can see (`GET /v1/clients`), as the API's JSON, like `list_hubs`.
+- No signature changed. Tests: `src/transport.rs`, `src/transport_noise_tests.rs`, `src/control.rs`.
+
 ## 0.19.24 — Unreleased
 
 - **A new network no longer takes the link from under a reply.** `HubSession::run()` lets a reply that is going out get away first, for a quarter of a second at most: on a dead network it would not arrive. A question and an `emit` already kept their link.

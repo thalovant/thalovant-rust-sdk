@@ -634,6 +634,28 @@ impl RuntimeTransport {
         }
     }
 
+    /// This transport, allowed (`true`) or not (`false`, the default) to dial
+    /// a plain `ws://` hub that is not on this machine: see
+    /// [`WssTransport::allow_cleartext`].
+    ///
+    /// Only WSS reads it. The HTTPS and MQTT transports refuse a cleartext
+    /// endpoint whatever this says.
+    pub fn allow_cleartext(self, allow: bool) -> Self {
+        self.set_allow_cleartext(allow);
+        self
+    }
+
+    /// [`RuntimeTransport::allow_cleartext`] for a transport that is not
+    /// owned: every clone shares the setting.
+    pub(crate) fn set_allow_cleartext(&self, allow: bool) {
+        if let Self::Wss(transport) = self {
+            transport
+                .state
+                .allow_cleartext
+                .store(allow, Ordering::Release);
+        }
+    }
+
     pub fn identity(&self) -> &Identity {
         match self {
             Self::Http(transport) => transport.identity(),
@@ -2038,6 +2060,9 @@ struct WssTransportState {
     handshake_notify: Notify,
     /// [`WSS_HEARTBEAT`]; tests shorten it.
     heartbeat: std::sync::Mutex<Duration>,
+    /// Whether a plain `ws://` hub off this machine may be dialled; see
+    /// [`WssTransport::allow_cleartext`].
+    allow_cleartext: AtomicBool,
 
     /// Overrides where the static key and the pin file live. `None` uses the
     /// directory holding the SDK config file.
@@ -2070,12 +2095,29 @@ impl WssTransport {
                 read_task: Mutex::new(None),
                 handshake_notify: Notify::new(),
                 heartbeat: std::sync::Mutex::new(WSS_HEARTBEAT),
+                allow_cleartext: AtomicBool::new(false),
                 noise_state_dir: Mutex::new(None),
                 noise: Mutex::new(None),
                 #[cfg(test)]
                 write_pause: std::sync::Mutex::new(None),
             }),
         }
+    }
+
+    /// This transport, allowed (`true`) or not (`false`, the default) to dial
+    /// a plain `ws://` hub that is not on this machine.
+    ///
+    /// The hub access key travels in the upgrade URL's query, before Noise
+    /// starts, so over `ws://` anyone on the path reads it. A `ws://`
+    /// endpoint is therefore refused at connect, before anything is sent,
+    /// with [`ThalovantError::Connection`], unless its host is loopback:
+    /// `localhost`, `127.0.0.0/8` or `::1`, judged by the name as written.
+    /// `true` lifts that refusal for a network you trust; it encrypts
+    /// nothing. `wss://` is not affected. Clones of a transport share the
+    /// setting.
+    pub fn allow_cleartext(self, allow: bool) -> Self {
+        self.state.allow_cleartext.store(allow, Ordering::Release);
+        self
     }
 
     pub fn identity(&self) -> &Identity {
@@ -2162,7 +2204,11 @@ impl WssTransport {
                 return Err(error);
             }
         };
-        let endpoint = match authorized_wss_url(&endpoint_value, &self.authorization()) {
+        let endpoint = match authorized_wss_url(
+            &endpoint_value,
+            &self.authorization(),
+            self.state.allow_cleartext.load(Ordering::Acquire),
+        ) {
             Ok(endpoint) => endpoint,
             Err(error) => {
                 self.mark_error(&error).await;
@@ -3685,13 +3731,43 @@ fn hello_hive_message(identity: &Identity, prefix: &str) -> HiveMessage {
     }
 }
 
-fn authorized_wss_url(endpoint: &str, authorization: &str) -> Result<String> {
+/// Whether a `ws://` URL's host is this machine: `localhost`, `127.0.0.0/8`
+/// or `::1`. Nothing is resolved, so another name for this machine does not
+/// count, and neither does an IPv4-mapped IPv6 address. The URL parser has
+/// already turned a short IPv4 spelling (`127.1`) into the address dialled.
+fn is_loopback_host(endpoint: &Url) -> bool {
+    match endpoint.host() {
+        Some(url::Host::Domain(name)) => name.eq_ignore_ascii_case("localhost"),
+        Some(url::Host::Ipv4(address)) => address.is_loopback(),
+        Some(url::Host::Ipv6(address)) => address.is_loopback(),
+        None => false,
+    }
+}
+
+/// The URL the WebSocket upgrade goes to: `endpoint` with the access key in
+/// its `authorization` query member.
+///
+/// That member is sent before Noise starts, so a `ws://` endpoint is refused
+/// unless its host is loopback ([`is_loopback_host`]) or the caller set
+/// [`WssTransport::allow_cleartext`]. The refusal names the host only: never
+/// the key, the query or anything else of the URL.
+fn authorized_wss_url(
+    endpoint: &str,
+    authorization: &str,
+    allow_cleartext: bool,
+) -> Result<String> {
     let mut parsed =
         Url::parse(endpoint).map_err(|err| ThalovantError::Connection(err.to_string()))?;
     if parsed.scheme() != "ws" && parsed.scheme() != "wss" {
         return Err(ThalovantError::Connection(
             "WSS endpoint must start with ws:// or wss://".to_string(),
         ));
+    }
+    if parsed.scheme() == "ws" && !allow_cleartext && !is_loopback_host(&parsed) {
+        return Err(ThalovantError::Connection(format!(
+            "refusing ws:// to {}: the access key would travel unencrypted; use wss://, or set allow_cleartext(true) if you trust this network",
+            parsed.host_str().unwrap_or("an endpoint with no host")
+        )));
     }
     let existing = parsed
         .query_pairs()
@@ -4012,6 +4088,106 @@ mod tests {
 
         assert!(require_tls_endpoint("https://hub.example.com").is_ok());
         assert!(require_tls_endpoint("not a url").is_err());
+    }
+
+    /// The access key rides in the upgrade URL's query, before Noise starts:
+    /// over `ws://` anyone on the path reads it, so only a loopback host is
+    /// dialled without the caller's say-so. The refusal names the host and
+    /// nothing else of the URL.
+    #[test]
+    fn a_ws_endpoint_off_this_machine_is_refused() {
+        let key = "c3ludGhldGljOmFjY2Vzcy1rZXk";
+        for (endpoint, host) in [
+            ("ws://hub.example.com:5678", "hub.example.com"),
+            ("ws://hub.example.com/hive?room=kitchen", "hub.example.com"),
+            ("ws://u:synthetic-pw@hub.example.com", "hub.example.com"),
+            ("ws://192.168.1.20:5678", "192.168.1.20"),
+            ("ws://10.0.0.7", "10.0.0.7"),
+            ("ws://0.0.0.0:5678", "0.0.0.0"),
+            ("ws://localhost.example.com", "localhost.example.com"),
+            ("ws://hub.localhost", "hub.localhost"),
+            ("ws://127.0.0.1.example.com", "127.0.0.1.example.com"),
+        ] {
+            let error = authorized_wss_url(endpoint, key, false)
+                .expect_err("a ws:// hub off this machine was dialled");
+            assert!(
+                matches!(error, ThalovantError::Connection(_)),
+                "{endpoint}: {error:?}"
+            );
+            assert!(!error.is_hub_refused(), "{endpoint}: {error:?}");
+            let message = error.to_string();
+            assert!(
+                message.starts_with(&format!("connection error: refusing ws:// to {host}: ")),
+                "{endpoint}: {message}"
+            );
+            assert!(
+                message.contains("the access key would travel unencrypted; use wss://"),
+                "{endpoint}: {message}"
+            );
+            assert!(
+                message.ends_with("or set allow_cleartext(true) if you trust this network"),
+                "{endpoint}: {message}"
+            );
+            for leak in [key, "authorization", "room=kitchen", "synthetic-pw"] {
+                assert!(!message.contains(leak), "{endpoint}: {message}");
+            }
+        }
+
+        // Not this machine either, however the address is written.
+        for endpoint in [
+            "ws://[fe80::1]:5678",
+            "ws://[2001:db8::1]",
+            "ws://[::ffff:127.0.0.1]:5678",
+            "WS://HUB.EXAMPLE.COM",
+        ] {
+            assert!(
+                authorized_wss_url(endpoint, key, false).is_err(),
+                "{endpoint} is not this machine"
+            );
+        }
+    }
+
+    #[test]
+    fn a_ws_endpoint_on_this_machine_is_dialled() {
+        for endpoint in [
+            "ws://localhost:5678",
+            "ws://LOCALHOST:5678",
+            "ws://127.0.0.1:5678",
+            "ws://127.8.9.10",
+            "ws://127.1:5678",
+            "ws://[::1]:5678",
+        ] {
+            let url = authorized_wss_url(endpoint, "key", false)
+                .unwrap_or_else(|error| panic!("{endpoint}: {error}"));
+            assert!(url.starts_with("ws://"), "{endpoint}: {url}");
+            assert!(url.ends_with("authorization=key"), "{endpoint}: {url}");
+        }
+    }
+
+    #[test]
+    fn allow_cleartext_lifts_the_refusal_and_wss_never_needed_it() {
+        let url = authorized_wss_url("ws://hub.example.com:5678", "key", true)
+            .expect("the caller opted in");
+        assert!(url.starts_with("ws://hub.example.com:5678/"), "{url}");
+        assert!(url.ends_with("authorization=key"), "{url}");
+
+        // `wss://` is as it was, whatever the switch says: the old
+        // `authorization` replaced, the rest of the query kept.
+        for allow in [false, true] {
+            let url = authorized_wss_url(
+                "wss://hub.example.com/hive?room=kitchen&authorization=stale",
+                "key",
+                allow,
+            )
+            .expect("wss:// needs no opt-in");
+            assert!(url.starts_with("wss://hub.example.com/hive?"), "{url}");
+            assert!(url.contains("room=kitchen"), "{url}");
+            assert!(url.ends_with("authorization=key"), "{url}");
+            assert!(!url.contains("stale"), "{url}");
+        }
+
+        // The switch is about `ws://` only: another scheme is still refused.
+        assert!(authorized_wss_url("http://hub.example.com", "key", true).is_err());
     }
 }
 
