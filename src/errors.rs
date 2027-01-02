@@ -1424,6 +1424,19 @@ impl ThalovantError {
         ))
     }
 
+    /// The failure of a connection attempt another caller made, from the text
+    /// its health kept. That text begins with "connection error: ", which
+    /// would hide a cleartext refusal from
+    /// [`ThalovantError::is_cleartext_refused`].
+    pub(crate) fn of_shared_attempt(text: String) -> Self {
+        match text.strip_prefix("connection error: ") {
+            Some(message) if message.starts_with(CLEARTEXT_REFUSED) => {
+                Self::Connection(message.to_string())
+            }
+            _ => Self::Connection(text),
+        }
+    }
+
     /// The message of a [`ThalovantError::Connection`], for a verdict kept
     /// to rebuild the same error later.
     pub(crate) fn into_connection_message(self) -> String {
@@ -1493,6 +1506,18 @@ mod tests {
         ] {
             assert!(!other.is_cleartext_refused(), "{other:?}");
         }
+    }
+
+    #[test]
+    fn a_caller_that_joined_a_refused_attempt_gets_the_same_refusal() {
+        let refused = ThalovantError::cleartext_refused("hub.example.com");
+        let joined = ThalovantError::of_shared_attempt(refused.to_string());
+        assert!(joined.is_cleartext_refused(), "{joined:?}");
+        assert_eq!(joined.to_string(), refused.to_string());
+
+        let offline = ThalovantError::of_shared_attempt("offline".into());
+        assert!(matches!(&offline, ThalovantError::Connection(text) if text == "offline"));
+        assert!(!offline.is_cleartext_refused());
     }
 
     #[test]

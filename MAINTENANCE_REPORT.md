@@ -18,6 +18,8 @@ Why: retrying cannot change an address, and a program that kept trying never sai
 
 Caveats first: nothing was compiled, formatted or tested, as for the entry below; the 5 new tests have never run. The HTTPS and MQTT refusals of cleartext are still retried (`AUDIT.md`).
 
+Review finding, same day: a caller that joined another caller's refused attempt got the refusal with a prefix, so `is_cleartext_refused` said false. `ThalovantError::of_shared_attempt` (`src/errors.rs`) gives it the same error; one test.
+
 Changed: `src/errors.rs` (`is_cleartext_refused`), `src/session.rs` (`run`, `for_identity_with_cleartext`), `src/question.rs` (a question does not wait), `src/transport.rs` (the error comes from `errors.rs`, same text), `src/client.rs` (doc comment), `contracts/sdk-parity.json` (sha256, a sentence under `session`), and the notes. A predicate and not a new variant: `ThalovantError` is `#[non_exhaustive]`, so a variant would compile, but a program that matches `Connection(_)` would stop catching this, and the other kinds of connection error are told apart the same way.
 
 Not changed: the shared link-keeping vectors, `LinkSupervisor`, every other retry, the workflows, the version.

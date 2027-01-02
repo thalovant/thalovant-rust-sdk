@@ -770,7 +770,7 @@ impl RuntimeTransport {
             return Ok(());
         }
         if joining {
-            return Err(ThalovantError::Connection(
+            return Err(ThalovantError::of_shared_attempt(
                 health.last_error.unwrap_or_else(|| {
                     "the shared connection attempt ended before authenticated readiness".into()
                 }),
