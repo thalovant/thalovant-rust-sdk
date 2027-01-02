@@ -29,39 +29,57 @@ jobs:
     with:
       source_ref: ${{ github.event_name == 'release' && github.event.release.tag_name || inputs.release_tag || github.sha }}
 
-  publish:
+  # Two jobs, so that no code of a dependency runs where the crates.io
+  # identity is:
+  #   build    lints, tests, packages the crate (cargo compiles the packaged
+  #            crate to verify it) and writes the SBOM. Build scripts, macros,
+  #            test dependencies and the SBOM tool run here. It can read the
+  #            repository and nothing else, and hands the crate and the SBOM
+  #            on as an artifact.
+  #   publish  holds the crates.io identity and signs. It compiles nothing
+  #            and installs nothing: it packages the same tag again without
+  #            building it, checks that this gives the very bytes `build`
+  #            verified, attests them and publishes with --no-verify.
+  build:
     needs: sdk-parity
-    name: Build and publish
+    name: Test and package
     runs-on: ubuntu-latest
     timeout-minutes: 70
-    environment:
-      name: crates
-      url: https://crates.io/crates/thalovant
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      sha: ${{ steps.version.outputs.sha }}
+      toolchain: ${{ steps.version.outputs.toolchain }}
     env:
       RELEASE_TAG: ${{ github.event_name == 'release' && github.event.release.tag_name || inputs.release_tag || '' }}
-    permissions:
-      contents: write
-      id-token: write
-      attestations: write
-      artifact-metadata: write
     steps:
       - name: Check out the immutable release tag
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ env.RELEASE_TAG }}
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable
         with:
           components: clippy, rustfmt
 
+      # The commit and the Rust release are handed to the publish job, which
+      # packages that commit again with that release.
       - name: Read package version
         id: version
         run: |
           VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)"
           test -n "$VERSION"
-          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          TOOLCHAIN="$(rustc --version | cut -d ' ' -f 2)"
+          test -n "$TOOLCHAIN"
+          {
+            echo "version=$VERSION"
+            echo "sha=$(git rev-parse HEAD)"
+            echo "toolchain=$TOOLCHAIN"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Verify release tag and checkout
         env:
@@ -119,7 +137,6 @@ jobs:
         run: cargo test --locked --all-features -- --test-threads=2
 
       - name: Build deterministic crate and CycloneDX SBOM
-        id: artifacts
         env:
           PACKAGE_VERSION: ${{ steps.version.outputs.version }}
         run: |
@@ -154,8 +171,111 @@ jobs:
             .metadata.component.name == "thalovant" and
             .metadata.component.version == $version
           ' "$sbom"
-          echo "crate=$GITHUB_WORKSPACE/target/release-artifacts/thalovant-$PACKAGE_VERSION.crate" >> "$GITHUB_OUTPUT"
-          echo "sbom=$GITHUB_WORKSPACE/$sbom" >> "$GITHUB_OUTPUT"
+
+      - name: Keep the crate and the SBOM
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: release-artifacts
+          path: target/release-artifacts/
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    name: Publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment:
+      name: crates
+      url: https://crates.io/crates/thalovant
+    env:
+      RELEASE_TAG: ${{ github.event_name == 'release' && github.event.release.tag_name || inputs.release_tag || '' }}
+      PACKAGE_VERSION: ${{ needs.build.outputs.version }}
+      BUILT_SHA: ${{ needs.build.outputs.sha }}
+      BUILT_TOOLCHAIN: ${{ needs.build.outputs.toolchain }}
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+      artifact-metadata: write
+    steps:
+      # Outside the workspace: a checkout empties it, and `cargo publish`
+      # refuses a tree with files git does not know.
+      - name: Take the crate and the SBOM
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: release-artifacts
+          path: ${{ runner.temp }}/release-artifacts
+
+      # These values come from a job that ran the code of dependencies, and
+      # one of them is put in a command line by the Rust action below. They
+      # are checked before anything uses them.
+      - name: Check and name the release files
+        id: artifacts
+        run: |
+          [[ "$PACKAGE_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]]
+          [[ "$BUILT_SHA" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$BUILT_TOOLCHAIN" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          test "$RELEASE_TAG" = "v$PACKAGE_VERSION"
+          crate="$RUNNER_TEMP/release-artifacts/thalovant-$PACKAGE_VERSION.crate"
+          sbom="$RUNNER_TEMP/release-artifacts/thalovant-$PACKAGE_VERSION.cdx.json"
+          test -f "$crate"
+          test -f "$sbom"
+          {
+            echo "crate=$crate"
+            echo "sbom=$sbom"
+          } >> "$GITHUB_OUTPUT"
+
+      # Asked here and not in the build job: this job may start long after
+      # it, once it is approved, and may be run again alone.
+      - name: Check whether version is already on crates.io
+        id: registry
+        run: |
+          STATUS="$(curl -sS -o /dev/null -w '%{http_code}' -A 'thalovant-release-check' "https://crates.io/api/v1/crates/thalovant/$PACKAGE_VERSION")"
+          case "$STATUS" in
+            200) echo "exists=true" >> "$GITHUB_OUTPUT" ;;
+            404) echo "exists=false" >> "$GITHUB_OUTPUT" ;;
+            *) echo "Unexpected crates.io status: $STATUS"; exit 1 ;;
+          esac
+
+      # The crate of the build job is signed only once this job has seen for
+      # itself what it is. Already published: it has to be the published one.
+      - name: Check the crate against the published one
+        if: steps.registry.outputs.exists == 'true'
+        env:
+          CRATE: ${{ steps.artifacts.outputs.crate }}
+        run: |
+          curl -fsSL --retry 3 -A 'thalovant-release-verifier' \
+            "https://crates.io/api/v1/crates/thalovant/$PACKAGE_VERSION/download" \
+            -o "$RUNNER_TEMP/thalovant-published.crate"
+          cmp "$CRATE" "$RUNNER_TEMP/thalovant-published.crate"
+
+      # Not published yet: it has to be what this job packages from the tag.
+      - name: Check out the immutable release tag
+        if: steps.registry.outputs.exists == 'false'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ env.RELEASE_TAG }}
+          persist-credentials: false
+
+      # The same Rust release as the build job: another cargo may write the
+      # crate's generated files differently, and the comparison would fail.
+      - name: Set up the Rust release that packaged the crate
+        if: steps.registry.outputs.exists == 'false'
+        uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable
+        with:
+          toolchain: ${{ needs.build.outputs.toolchain }}
+
+      # --no-verify: the crate is written and not compiled, so no build
+      # script, macro or dependency runs in this job. Compiling it is what the
+      # build job did, on these very bytes.
+      - name: Package the tag again and compare with the verified crate
+        if: steps.registry.outputs.exists == 'false'
+        env:
+          CRATE: ${{ steps.artifacts.outputs.crate }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$BUILT_SHA"
+          cargo package --locked --no-verify
+          cmp "target/package/thalovant-$PACKAGE_VERSION.crate" "$CRATE"
 
       - name: Attest crate provenance
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
@@ -170,7 +290,7 @@ jobs:
 
       - name: Publish skipped
         if: steps.registry.outputs.exists == 'true'
-        run: echo "thalovant ${{ steps.version.outputs.version }} is already published on crates.io."
+        run: echo "thalovant $PACKAGE_VERSION is already published on crates.io."
 
       # Trusted publishing only: crates.io trades this workflow's identity for
       # a token that lives minutes. No token is stored and none is read; a
@@ -180,21 +300,16 @@ jobs:
         id: crates-auth
         uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1
 
-      - name: Publish to crates.io dry run
-        if: steps.registry.outputs.exists == 'false'
-        run: cargo publish --dry-run --locked
-        env:
-          CARGO_REGISTRY_TOKEN: ${{ steps.crates-auth.outputs.token }}
-
+      # cargo packages the tag once more and uploads that. The step after
+      # this one compares what crates.io then serves with the attested crate.
       - name: Publish to crates.io
         if: steps.registry.outputs.exists == 'false'
-        run: cargo publish --locked
+        run: cargo publish --locked --no-verify
         env:
           CARGO_REGISTRY_TOKEN: ${{ steps.crates-auth.outputs.token }}
 
       - name: Verify crates.io artifact matches the attested crate
         env:
-          PACKAGE_VERSION: ${{ steps.version.outputs.version }}
           ATTESTED_CRATE: ${{ steps.artifacts.outputs.crate }}
         run: |
           for attempt in $(seq 1 12); do
@@ -219,6 +334,8 @@ jobs:
       - name: Attach crate and SBOM to the GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
+          # This job may have no checkout: gh is told which repository.
+          GH_REPO: ${{ github.repository }}
           CRATE: ${{ steps.artifacts.outputs.crate }}
           SBOM: ${{ steps.artifacts.outputs.sbom }}
         run: |

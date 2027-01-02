@@ -1,5 +1,19 @@
 # Audit
 
+## 2027-01-01: fixed, the tests and the SBOM tool ran in the job that publishes
+
+Not run: a publish workflow cannot be tried without publishing. The next release is the test.
+
+Found on `main` at `a8fb285`: the job `publish` of `.github/workflows/publish.yml` (line 32) is bound to the environment `crates` and has `id-token: write` (line 44), and any step of such a job can ask for the identity. In it ran `cargo clippy` (line 111), `cargo test` (119), `cargo package`, which compiles the crate (130, 134), `cargo install cargo-cyclonedx` (138) and `cargo publish --dry-run`, which compiles it again (185). A build script, a macro, a test dependency or the SBOM tool could have published a crate or signed an attestation.
+
+Fixed: the job `build` does all of that with `contents: read` and no environment. The job `publish` compiles nothing and installs nothing: `cargo package --locked --no-verify`, `cmp` against the crate `build` compiled, `cargo publish --locked --no-verify`, `cmp` against what crates.io serves.
+
+Still open:
+
+- **The SBOM is signed as the build job wrote it.** The crate is compared byte for byte; the SBOM is only looked up by its file name.
+- **cargo and rustup still run in the publish job**, installed by the pinned `dtolnay/rust-toolchain`, because only cargo can publish a crate. They read this repository's files at the tag (a `.cargo/config.toml`, if one is ever added) and the registry index, and run no code of a dependency.
+- **`auto-release.yml` runs the tests in the job that then creates the release.** The token of its `release` job can write contents and start workflows (`auto-release.yml:10-12`) and is given to the last two steps, after clippy and the tests ran in the same job. It cannot publish, which needs the approval. Not changed here.
+
 ## 2027-01-01: fixed, the access key went out unencrypted on `ws://`; two API reads were missing
 
 Nothing here was compiled or run: it was written on a machine that may not build. The tests named below have never run.

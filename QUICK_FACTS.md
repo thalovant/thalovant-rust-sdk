@@ -4,7 +4,8 @@
 | :-- | :-- |
 | Crate | `thalovant` on crates.io |
 | Publishing credential | A short-lived token crates.io gives `publish.yml` (trusted publishing), since 0.19.23; no token is stored |
-| Version | 0.19.25 (`Cargo.toml`; the user agent reads it through `CARGO_PKG_VERSION`) |
+| Publish jobs | `build` (lint, tests, crate, SBOM; can only read), then `publish` (environment `crates`, approval): packages the tag again with `--no-verify`, which must give the bytes `build` compiled, attests, publishes. No code of a dependency runs in `publish` |
+| Version | 0.19.26 (`Cargo.toml`; the user agent reads it through `CARGO_PKG_VERSION`) |
 | Rust | 1.88 or newer (`rust-version`), edition 2021 |
 | Licence | MIT |
 | `Cargo.lock` | committed; CI and the release run with `--locked`; `auto-release.yml` raises this crate's version in it with `Cargo.toml` |

@@ -1,3 +1,24 @@
+## 2027-01-01: the tests no longer run in the job that publishes
+
+Why: the job `publish` of `publish.yml` can get the crates.io identity and sign attestations, and it also ran clippy, the tests, the build of the packaged crate and `cargo install cargo-cyclonedx`. Build scripts, macros, test dependencies and the SBOM tool ran where a crate can be published (security review after the theft of CI secrets on 2026-12-31). The committed `Cargo.lock` lowered that risk; this removes it.
+
+Caveats first: `publish.yml` cannot run without publishing, so the next release is its first run. The publish job now packages the tag a second time and stops unless it gets the very bytes the build job compiled; if that comparison ever fails, nothing was signed or published. The SBOM is taken from the build job as it is. The approval for `crates` is now asked once the tests have passed, not before they start.
+
+Changed: `.github/workflows/publish.yml`, two jobs where there was one.
+
+- `build` (new; `contents: read`, no environment, no `id-token`): everything the old job did up to the SBOM, same commands. It hands the crate and the SBOM on as an artifact, and the commit and the Rust release it used as outputs.
+- `publish` (environment `crates`): takes the artifact, checks the handed values, asks crates.io whether the version exists, then checks the crate before it signs it. Not published yet: it checks out the tag, which must be the commit `build` had, installs the Rust release `build` had, runs `cargo package --locked --no-verify` and compares with `cmp`. Already published: `cmp` against the published crate. Then the two attestations, `cargo publish --locked --no-verify`, the comparison with what crates.io serves, and the release assets, as before.
+- `--no-verify` and not a second build: verifying means compiling, which runs build scripts and macros. The crate that is uploaded is the one `build` compiled: same tag, same commit, same `Cargo.lock`, same cargo, and the bytes are compared before the identity is asked for and again after the upload.
+- `cargo publish --dry-run` is gone: without verification it only packages, which the comparison step does.
+- `actions/upload-artifact` and `actions/download-artifact` are new in this repository, pinned to the commits the Python and .NET SDKs use.
+
+Not changed: what starts a release, the environment and its approval, the trusted publisher on crates.io (same workflow file, same environment), the crate, the version, `auto-release.yml`, `ci.yml`. `contracts/sdk-parity.json` records no workflow file, so no digest moved.
+
+Verification: `actionlint` 1.7.12 with shellcheck passes on the file. Read: the pinned `dtolnay/rust-toolchain`, which puts its `toolchain` input in a command line (hence the check before it), and the log of the 0.19.26 release, where `cargo publish`, in a step of its own, uploaded the bytes `cargo package` had written. The pull request's checks (CI, Release Guard, SDK parity) do not run `publish.yml`. Not run: `publish.yml`, any cargo command.
+
+Transparency Report. Actions: split the workflow, wrote these notes.
+AI: Claude Fable 5.2 (Claude Code), at the owner's request, reviewed through the pull request
+
 ## 2027-01-01: the release and CI use a committed `Cargo.lock`
 
 Why: a release was built with whatever dependency versions were newest that minute. With the lock file in the repository they are reviewed like any other change, and the workflows have to keep it in step.
