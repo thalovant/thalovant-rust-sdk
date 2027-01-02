@@ -616,7 +616,7 @@ A `ws://` hub on another machine is refused: the access key is part of the WebSo
 let client = Client::auto(identity)?.allow_cleartext(true);
 ```
 
-`HubSession::run()` keeps trying on this refusal instead of returning it, so call `HubSession::connect()` once first.
+`HubSession::run()` and a waiting question return this refusal at once (`error.is_cleartext_refused()`). A session opts in with `HubSession::for_identity_with_cleartext(identity, policy, true)`.
 
 ## Your account and its clients
 

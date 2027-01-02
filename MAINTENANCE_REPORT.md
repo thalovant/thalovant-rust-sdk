@@ -1,8 +1,22 @@
+## 2027-01-01: `HubSession::run` stops on a refused `ws://` address
+
+Why: retrying cannot change an address, and a program that kept trying never said why it was offline. The Python, Node, .NET and Swift SDKs stop the same way.
+
+Caveats first: nothing was compiled, formatted or tested, as for the entry below; the 5 new tests have never run. The HTTPS and MQTT refusals of cleartext are still retried (`AUDIT.md`).
+
+Changed: `src/errors.rs` (`is_cleartext_refused`), `src/session.rs` (`run`, `for_identity_with_cleartext`), `src/question.rs` (a question does not wait), `src/transport.rs` (the error comes from `errors.rs`, same text), `src/client.rs` (doc comment), `contracts/sdk-parity.json` (sha256, a sentence under `session`), and the notes. A predicate and not a new variant: `ThalovantError` is `#[non_exhaustive]`, so a variant would compile, but a program that matches `Connection(_)` would stop catching this, and the other kinds of connection error are told apart the same way.
+
+Not changed: the shared link-keeping vectors, `LinkSupervisor`, every other retry, the workflows, the version.
+
+Verification: `sha256sum`; `check-sdk-parity.py --consumer thalovant-rust-sdk`: "SDK parity reference and thalovant-rust-sdk acceptance records verified" (it compares hashes, it runs no test). Not run: everything listed below.
+
+Transparency Report: AI models Claude Fable 5.2 and Claude Opus 5.6 (Claude Code). Actions: wrote the change, the tests and these notes, at the owner's request. Oversight: reviewed through the pull request.
+
 ## 2027-01-01: no `ws://` to another machine without `allow_cleartext`; `get_profile`, `list_clients`; `Cargo.lock` no longer ignored
 
 Why: a security and parity review found that the WebSocket link took `ws://` for any host while the access key is part of the URL, that two account calls of the Python SDK were missing here, and that releases resolve their dependencies afresh because `Cargo.lock` is ignored.
 
-Caveats first: nothing was compiled, formatted, linted or tested. This machine may not build, so the code and its 8 tests are unproven until CI runs. A `ws://` endpoint to another machine that worked yesterday is now refused, in what the release workflow will number as a patch. `Cargo.lock` itself is still missing, and `HubSession::run` retries the refusal without end (`AUDIT.md`).
+Caveats first: nothing was compiled, formatted, linted or tested. This machine may not build, so the code and its 8 tests are unproven until CI runs. A `ws://` endpoint to another machine that worked yesterday is now refused, in what the release workflow will number as a patch. `Cargo.lock` itself is still missing, and `HubSession::run` retried the refusal without end until the entry above.
 
 Changed: `src/transport.rs` (`authorized_wss_url`, `is_loopback_host`, `allow_cleartext` on `WssTransport` and `RuntimeTransport`), `src/client.rs` (`Client::allow_cleartext`), `src/control.rs` (`get_profile`, `AccountProfile`, `list_clients`, `ClientListOptions`), `src/lib.rs` (exports), `src/transport_noise_tests.rs`, `.gitignore`, `contracts/sdk-parity.json` (sha256 of those five source files, a sentence under `control` and `runtime`), and the notes. `QUICK_FACTS.md` gave the version as 0.19.6; it is 0.19.25.
 

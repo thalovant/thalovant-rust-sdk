@@ -13,6 +13,7 @@ Found on `main` at `bc8a43a`:
 Fixed:
 
 - `ws://` is refused before the key is added and before the dial, unless the host is loopback (`is_loopback_host`) or the caller set `allow_cleartext(true)`. Tests: `a_ws_endpoint_off_this_machine_is_refused`, `a_ws_endpoint_on_this_machine_is_dialled`, `allow_cleartext_lifts_the_refusal_and_wss_never_needed_it` (`src/transport.rs`); `a_ws_hub_off_this_machine_is_refused_before_the_dial`, `allow_cleartext_is_off_by_default_and_shared_by_clones` (`src/transport_noise_tests.rs`).
+- `HubSession::run` returns that refusal at once (`keep_up`, `src/session.rs`), and a question does not wait for the link (`worth_waiting_for`, `src/question.rs`). `ThalovantError::is_cleartext_refused` reads it from how the message begins, as `is_hub_refused` does, so `Connection(_)` still catches it. `HubSession::for_identity_with_cleartext` opts in. Tests (`src/session.rs`): `run_returns_a_refused_ws_address_at_once`, `run_reports_a_refused_ws_address_a_warm_already_met`, `a_question_does_not_wait_for_a_refused_ws_address`, `a_session_for_an_identity_can_allow_cleartext`; and `a_refused_cleartext_address_is_a_connection_error_of_its_own_kind` (`src/errors.rs`).
 - `ControlPlane::get_profile` and `list_clients` (`src/control.rs`). Tests: `get_profile_reads_what_is_inside_data`, `list_clients_sends_the_references_query_and_returns_the_answer`, `profile_and_client_reads_are_refused_like_every_other_read`.
 - `.gitignore` no longer names `Cargo.lock`.
 
@@ -20,8 +21,7 @@ Still open:
 
 - **`Cargo.lock` is not committed.** It has to be made by `cargo generate-lockfile` with `CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS=fallback`, so that it builds on Rust 1.88. Until then releases work as before: cargo leaves an untracked `Cargo.lock` out of its check for uncommitted files.
 - **The release must learn about the lock file when it is committed.** `auto-release.yml` raises the version in `Cargo.toml` and commits only that and `src/constants.rs`. The lock file holds the version too; left behind, it is rewritten during `publish.yml`, and `cargo package` then refuses the uncommitted change. The same commit has to update it. `publish.yml` also writes the published crate's `Cargo.lock` over it when it finishes an earlier release, and the `security` job of `ci.yml` makes a fresh one instead of auditing the committed one.
-- **`HubSession::run` retries the refusal for ever** (`keep_up`, `src/session.rs`): it is a `Connection` error, which waits 10 s doubling to 120 s. Nothing is sent, but the caller is not told. The HTTPS and MQTT refusals of cleartext behave the same, and so does the Go SDK. A question on a lost link tries again only within its own timeout (`worth_waiting_for`, `src/question.rs`).
-- **`HubSession::for_identity` cannot opt in**: it makes its own clients. `HubSession::new` can.
+- **The HTTPS and MQTT refusals of cleartext are still retried for ever** by `HubSession::run` (`keep_up`, `src/session.rs`): they are plain `Connection` errors, as before. Only the `ws://` refusal stops it.
 - **`localhost` is trusted by name**, here and in `validate_control_request_url` (`src/control.rs`). A machine whose `localhost` points elsewhere sends the key there.
 - **The SDKs differ on rare spellings.** `::ffff:127.0.0.1` is refused here and in Python, accepted in Go. `127.1` is accepted here, because the URL parser turns it into `127.0.0.1` before the dial, and refused in the other two.
 

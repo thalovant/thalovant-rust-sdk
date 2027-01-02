@@ -342,20 +342,15 @@ impl Client {
     /// Over WSS the hub access key travels in the upgrade URL, before Noise
     /// starts, so over `ws://` anyone on the path reads it. A `ws://`
     /// endpoint is therefore refused at [`Client::connect`], before anything
-    /// is sent, with [`ThalovantError::Connection`], unless its host is
+    /// is sent ([`ThalovantError::is_cleartext_refused`]), unless its host is
     /// loopback (`localhost`, `127.0.0.0/8` or `::1`, by the name as
     /// written). `true` lifts that refusal for a network you trust; it
     /// encrypts nothing. `wss://` is not affected, and the HTTPS and MQTT
     /// transports refuse cleartext whatever this says. Clones of a client
     /// share the setting.
     ///
-    /// [`HubSession::for_identity`](crate::HubSession::for_identity) makes
-    /// its own clients, so it always refuses; to opt in, give
-    /// [`HubSession::new`](crate::HubSession::new) a function that connects a
-    /// client made with this. [`HubSession::run`](crate::HubSession::run)
-    /// reads the refusal as a failed attempt and tries again without end, so
-    /// call [`HubSession::connect`](crate::HubSession::connect) first to see
-    /// it.
+    /// A session that makes its own clients opts in with
+    /// [`HubSession::for_identity_with_cleartext`](crate::HubSession::for_identity_with_cleartext).
     pub fn allow_cleartext(self, allow: bool) -> Self {
         self.transport.set_allow_cleartext(allow);
         self

@@ -2109,8 +2109,8 @@ impl WssTransport {
     ///
     /// The hub access key travels in the upgrade URL's query, before Noise
     /// starts, so over `ws://` anyone on the path reads it. A `ws://`
-    /// endpoint is therefore refused at connect, before anything is sent,
-    /// with [`ThalovantError::Connection`], unless its host is loopback:
+    /// endpoint is therefore refused at connect, before anything is sent
+    /// ([`ThalovantError::is_cleartext_refused`]), unless its host is loopback:
     /// `localhost`, `127.0.0.0/8` or `::1`, judged by the name as written.
     /// `true` lifts that refusal for a network you trust; it encrypts
     /// nothing. `wss://` is not affected. Clones of a transport share the
@@ -3764,10 +3764,8 @@ fn authorized_wss_url(
         ));
     }
     if parsed.scheme() == "ws" && !allow_cleartext && !is_loopback_host(&parsed) {
-        return Err(ThalovantError::Connection(format!(
-            "refusing ws:// to {}: the access key would travel unencrypted; use wss://, or set allow_cleartext(true) if you trust this network",
-            parsed.host_str().unwrap_or("an endpoint with no host")
-        )));
+        let host = parsed.host_str().unwrap_or("an endpoint with no host");
+        return Err(ThalovantError::cleartext_refused(host));
     }
     let existing = parsed
         .query_pairs()
@@ -4114,6 +4112,7 @@ mod tests {
                 matches!(error, ThalovantError::Connection(_)),
                 "{endpoint}: {error:?}"
             );
+            assert!(error.is_cleartext_refused(), "{endpoint}: {error:?}");
             assert!(!error.is_hub_refused(), "{endpoint}: {error:?}");
             let message = error.to_string();
             assert!(

@@ -36,11 +36,11 @@
 - **Proposed solution:** on release paths, check out every sibling SDK and run the checker with `--workspace ... --release`, keeping the consumer check for pull requests; decide it fleet-wide, since every SDK reuses the same workflow shape.
 - **Impact:** a release cannot ship while the fleet is behind; a release then waits on every sibling SDK's acknowledgement.
 
-## 6. One shared vector for the `ws://` rule, and a `run` that stops on it
+## 6. One shared vector for the `ws://` rule, and a `run` that stops on every refused address
 
-- **Problem:** each SDK now refuses `ws://` off loopback with its own tests, and they differ on rare spellings (`AUDIT.md`, 2027-01-01). `HubSession::run` also retries the refusal for ever, though no retry can change it.
-- **Proposed solution:** a vector file of endpoints and verdicts in the Python reference, run by every port. In the same round, a link outcome for "this configuration is refused" that ends `run` with the error, for the cleartext refusals of WSS, HTTPS and MQTT alike.
-- **Impact:** the SDKs agree by test, and a misconfigured long-running program says why it is offline. Changes `link-keeping-vectors.json`, so every SDK moves together.
+- **Problem:** each SDK refuses `ws://` off loopback with its own tests, and they differ on rare spellings (`AUDIT.md`, 2027-01-01). `HubSession::run` stops on that refusal, but still retries the HTTPS and MQTT refusals of cleartext, which no retry can change either.
+- **Proposed solution:** a vector file of endpoints and verdicts in the Python reference, run by every port; and the same stop for the HTTPS and MQTT refusals, in every SDK at once.
+- **Impact:** the SDKs agree by test, and a misconfigured long-running program says why it is offline.
 
 ## 7. Let test-only changes under `src/` merge without a release
 

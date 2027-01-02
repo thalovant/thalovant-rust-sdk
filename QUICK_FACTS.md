@@ -31,7 +31,8 @@
 | Item | Value |
 | :-- | :-- |
 | `ws://` endpoint | refused with `ThalovantError::Connection` before the dial, unless the host is `localhost`, in `127.0.0.0/8` or `::1` (`authorized_wss_url`, `is_loopback_host`, `src/transport.rs`) |
-| Opt-in | `allow_cleartext(true)` on `Client`, `RuntimeTransport` or `WssTransport`; default `false`; shared by clones; HTTPS and MQTT never take cleartext |
+| Recognise it | `ThalovantError::is_cleartext_refused()`; `HubSession::run` and questions return it at once |
+| Opt-in | `allow_cleartext(true)` on `Client`, `RuntimeTransport` or `WssTransport`, or `HubSession::for_identity_with_cleartext(identity, policy, true)`; default `false`; shared by clones; HTTPS and MQTT never take cleartext |
 | `ControlPlane::get_profile()` | `GET /v1/users/profile`, returns `AccountProfile` (`id`, `email`, `display_name`, `role`; the rest in `extra`) |
 | `ControlPlane::list_clients(ClientListOptions)` | `GET /v1/clients?limit=&hub_id=&cursor=&owner_id=&include_spec=false`, returns the API's JSON (`Value`); `limit` 100 by default |
 

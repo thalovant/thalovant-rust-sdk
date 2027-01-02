@@ -754,6 +754,9 @@ impl From<reqwest::Error> for ThalovantError {
 const HUB_REFUSED: &str = "the hub refused this connection's credentials";
 /// How a [`ThalovantError::Connection`] for a changed hub key begins.
 const HUB_KEY_CHANGED: &str = "the hub's Noise key is not the one pinned for it";
+/// How a [`ThalovantError::Connection`] for a `ws://` address the SDK will not
+/// dial begins.
+const CLEARTEXT_REFUSED: &str = "refusing ws:// to ";
 /// How a [`ThalovantError::Api`] for an API out of reach begins.
 const API_UNREACHABLE: &str = "could not reach the Thalovant API";
 /// The whole [`ThalovantError::Timeout`] message for an ask the hub finished
@@ -1333,6 +1336,22 @@ impl ThalovantError {
         matches!(self, Self::Connection(message) if message.starts_with(HUB_KEY_CHANGED))
     }
 
+    /// Whether the SDK would not dial a `ws://` hub on another machine.
+    ///
+    /// The access key travels in the WebSocket URL, so over `ws://` anyone on
+    /// the path reads it; nothing was sent. It is about the address, not the
+    /// network: retrying cannot change it, so
+    /// [`HubSession::run`](crate::HubSession::run) stops on it at once and a
+    /// question does not wait for the link. Use a `wss://` address, or
+    /// [`Client::allow_cleartext`](crate::Client::allow_cleartext) on a
+    /// network you trust.
+    ///
+    /// Like [`ThalovantError::is_hub_refused`], the error is a
+    /// [`ThalovantError::Connection`], and it is not a refusal by the hub.
+    pub fn is_cleartext_refused(&self) -> bool {
+        matches!(self, Self::Connection(message) if message.starts_with(CLEARTEXT_REFUSED))
+    }
+
     /// Whether a control-plane request never got an answer: DNS, the
     /// connection, TLS, a proxy, or the request's own timeout. There is no
     /// status and no problem, and trying again later can work, which is not
@@ -1395,6 +1414,16 @@ impl ThalovantError {
         Self::Connection(format!("{HUB_KEY_CHANGED}: {detail}"))
     }
 
+    /// A `ws://` address on `host`, another machine, that is not dialled: a
+    /// [`ThalovantError::Connection`] that
+    /// [`ThalovantError::is_cleartext_refused`] answers true for. Takes the
+    /// host alone, so it cannot repeat the key or the rest of the URL.
+    pub(crate) fn cleartext_refused(host: &str) -> Self {
+        Self::Connection(format!(
+            "{CLEARTEXT_REFUSED}{host}: the access key would travel unencrypted; use wss://, or set allow_cleartext(true) if you trust this network"
+        ))
+    }
+
     /// The message of a [`ThalovantError::Connection`], for a verdict kept
     /// to rebuild the same error later.
     pub(crate) fn into_connection_message(self) -> String {
@@ -1448,6 +1477,23 @@ fn leading_json_string(text: &str) -> Option<(String, &str)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_refused_cleartext_address_is_a_connection_error_of_its_own_kind() {
+        let error = ThalovantError::cleartext_refused("hub.example.com");
+        assert!(error.is_cleartext_refused());
+        assert!(matches!(error, ThalovantError::Connection(_)));
+        assert!(error.is_connection_error());
+        assert!(!error.is_hub_refused() && !error.is_hub_key_changed());
+
+        for other in [
+            ThalovantError::Connection("offline".into()),
+            ThalovantError::hub_refused("refusing ws:// to hub.example.com"),
+            ThalovantError::Runtime("refusing ws:// to hub.example.com".into()),
+        ] {
+            assert!(!other.is_cleartext_refused(), "{other:?}");
+        }
+    }
 
     #[test]
     fn a_rejected_client_key_is_a_refusal_that_names_its_folders() {
