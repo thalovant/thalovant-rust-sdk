@@ -2126,7 +2126,7 @@ dependencies = [
 
 [[package]]
 name = "thalovant"
-version = "0.19.25"
+version = "0.19.26"
 dependencies = [
  "argon2",
  "base64 0.23.1",
